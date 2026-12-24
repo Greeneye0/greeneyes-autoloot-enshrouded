@@ -1,0 +1,15 @@
+@echo off
+rem Builds bin\dinput8.dll with the VS 2022 Build Tools.
+setlocal
+cd /d "%~dp0"
+call "C:\Program Files (x86)\Microsoft Visual Studio\2022\BuildTools\VC\Auxiliary\Build\vcvars64.bat" >nul || exit /b 1
+if not exist build mkdir build
+if not exist bin mkdir bin
+ml64 /nologo /c /Fo build\proxy_stubs.obj src\proxy_stubs.asm || exit /b 1
+cl /nologo /std:c++20 /O2 /MT /W4 /EHsc /DUNICODE /D_CRT_SECURE_NO_WARNINGS /utf-8 /MP /Fobuild\ /c src\*.cpp || exit /b 1
+link /nologo /DLL /OUT:bin\dinput8.dll /DEF:src\dinput8.def build\*.obj user32.lib kernel32.lib || exit /b 1
+rem The same DLL for the Greeneye Loader: greeneye\auto-loot\auto-loot.dll + mod.json.
+if not exist bin\loader mkdir bin\loader
+copy /y bin\dinput8.dll bin\loader\auto-loot.dll >nul || exit /b 1
+copy /y mod.json bin\loader\mod.json >nul || exit /b 1
+echo Built bin\dinput8.dll (standalone) and bin\loader\auto-loot.dll (Greeneye Loader)

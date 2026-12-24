@@ -1,0 +1,11 @@
+{
+    "id": "auto-loot",
+    "kilnSharedFunctions": "engine",
+    "name": "Greeneye's Autoloot",
+    "version": "1.2.0",
+    "dll": "auto-loot.dll",
+    "side": "both",
+    "api": 1,
+    "description": "Picks up nearby loot by itself, with an item list, limits per item and gear salvaging. Install it on whatever runs the world, and in your game for the settings window (Shift+L).",
+    "author": "GreeneyeDS"
+}

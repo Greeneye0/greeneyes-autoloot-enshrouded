@@ -1,0 +1,2572 @@
+// The host's "collect nearby loot" system (game build 26320373 / server 26319703, 2026-11-02):
+//
+// AreaLootSystem(system, bool collecting), run per player each tick:
+//   candidates = entities with PickupItem in a box of +-7 m around the player
+//   per candidate: d = max(0, dist - 0.5 * item size); d <= 3.5 m and line of sight, then if
+//   collecting and d <= 3.5 m (1.75 m in one state): d >= 0.5 -> pull the item toward the
+//   player, else -> LootInteractionEvent with bypass (the pickup).
+// collecting = whether interact was held long enough, passed in edx.
+//
+// Each float comes from a shared constant, so instead of changing those, the box and radius
+// loads in this function are redirected to our own values. The 0.5 also sizes the item, so it
+// stays; instant pickup skips the branch to the pull instead.
+//
+// Corpses: the system is hooked; after the game's pass, the same context finds corpses with the
+// spatial query 1409d11f0 (filtered by the name hash of DisableColliderModeChanges, the marker
+// the game adds when an enemy turns into loot) and sends each the event the system itself
+// sends for a pickup: LootInteractionEvent with lootAll and bypassInteraction.
+// System context: [0] world access, [5] -> player position (int64 x, y, z, 32 fraction bits),
+// [0x7f] spatial index, [0x93] knowledge, [0xaa] event writer (0xa9 before 2026-11-02).
+#define NOMINMAX
+#include <windows.h>
+#include <climits>
+#include <cctype>
+#include <cmath>
+#include <cstring>
+#include <initializer_list>
+#include <algorithm>
+#include <atomic>
+#include <map>
+#include <memory>
+#include <mutex>
+#include <vector>
+#include <cstdio>
+#include <cstdlib>
+#include <string>
+#include "greeneye.h"
+#include "arealoot.h"
+#include "boss_corpses.h"
+#include "chat.h"
+#include "ecs.h"
+#include "crop_rule.h"
+#include "growth_data.h"
+#include "itemdb.h"
+#include "layout_table.h"
+#include "lists.h"
+#include "stock.h"
+#include "log.h"
+#include "plant_templates.h"
+#include "salvage.h"
+#include "scan.h"
+#include "stuck_pickups.h"
+
+namespace arealoot {
+bool LocalPlayer(uint64_t& account); // below
+
+namespace {
+
+using namespace ecs;
+using al_layout::A;
+using lists::Judge;
+
+// The numbers of the game's loot system this mod sets for each player's pass (layout_core.h finds the instructions).
+enum { kBox, kRadius, kRadiusSpecial, kSiteCount };
+struct Site {
+    uint8_t* at;      // "movss xmm, [rip + disp]", its disp32 last
+    uint32_t length;
+    int32_t original; // the game's own disp32
+    float vanilla;    // and the number it loads
+};
+Site g_sites[kSiteCount];
+
+// --- corpses ---------------------------------------------------------------------------------
+
+using SystemFn = void (*)(uint64_t* ctx, char collecting);
+using EntityIdOfFn = uint32_t* (*)(void* world, uint32_t* out);
+using SpatialQueryFn = void (*)(void* world, void* list, void* index, const float* box, uint32_t typeHash, uint8_t flag);
+using AllocEventFn = uint8_t* (*)(void* queue, uint32_t typeHash, uint32_t size, uint16_t flags);
+using KnowledgeOpsFn = void (*)(void* ops, void* world, uint64_t knowledge, uint32_t host);
+
+SystemFn g_originalSystem = nullptr;
+EntityIdOfFn g_entityIdOf = nullptr;
+SpatialQueryFn g_spatialQuery = nullptr;
+AllocEventFn g_allocEvent = nullptr;
+KnowledgeOpsFn g_knowledgeOps = nullptr;
+
+uint32_t U32(const uint8_t* at) { return *reinterpret_cast<const uint32_t*>(at); }
+
+// An interaction event for the server's systems, all else in it 0. Null: the queue is full.
+uint8_t* NewEvent(uint64_t* ctx, uint32_t type, const al_layout::Event& e, uint32_t guest, uint32_t host, uint32_t offer)
+{
+    auto writer = reinterpret_cast<uint8_t*>(ctx[A.ctxWriter]);
+    uint8_t* at = g_allocEvent(*reinterpret_cast<void**>(writer + A.writerQueue), type, static_cast<uint32_t>(e.size),
+                               *reinterpret_cast<uint16_t*>(writer + A.writerFlags));
+    if (!at) return nullptr;
+    memset(at + 8, 0, e.size - 8); // (its first 8 bytes are the game's)
+    *reinterpret_cast<uint32_t*>(at + e.guest) = guest;
+    *reinterpret_cast<uint32_t*>(at + e.host) = host;
+    *reinterpret_cast<uint32_t*>(at + e.offer) = offer;
+    return at;
+}
+
+// "Loot all". Without bypass the game's lock and interaction checks still apply: it only goes to whoever it let in.
+bool LootEvent(uint64_t* ctx, uint32_t guest, uint32_t host, uint32_t offer, bool bypass);
+
+// What an entity offers to do (keen::ecs::InteractionOfferRuntime).
+bool Offered(const uint8_t* offer) { return offer[A.offerOn] && !offer[A.offerDisabled]; }
+uint32_t VerbOf(const uint8_t* offer)
+{
+    const uint32_t own = U32(offer + A.offerOwnVerb);
+    return own ? own : U32(offer + A.offerVerb);
+}
+
+constexpr uint32_t kCorpseMarkerHash = 0x761cca43;   // keen::ecs::DisableColliderModeChanges
+constexpr uint32_t kLootInteractionEvent = 0x730ab56d; // keen::ecs::LootInteractionEvent
+constexpr uint32_t kToggleInteractionEvent = 0x3f9fe1cb; // keen::ecs::ToggleInteractionEvent
+constexpr ULONGLONG kRetryMs = 500;     // per corpse: it only becomes lootable after its death animation
+constexpr uint16_t kMaxTries = 6;       // then nothing more until its contents or the player's bags change
+
+bool LootEvent(uint64_t* ctx, uint32_t guest, uint32_t host, uint32_t offer, bool bypass)
+{
+    uint8_t* e = NewEvent(ctx, kLootInteractionEvent, A.loot, guest, host, offer);
+    if (!e) return false;
+    e[A.lootAll] = 1;
+    e[A.lootBypass] = bypass;
+    struct { uint8_t* ops; uint64_t count; } ops{e + A.lootKnowledge, A.lootKnowledgeCount};
+    g_knowledgeOps(&ops, reinterpret_cast<void*>(ctx[0]), ctx[A.ctxKnowledge], host);
+    return true;
+}
+
+bool g_on = true; // enabled= in autoloot.ini. All else is each player's own (lists.h)
+std::atomic<bool> g_harvestFaulted{false}; // no more harvesting this session
+constexpr uint32_t kInteractionRuntime = 0x78ee0f23;
+constexpr uint32_t kHarvestVerb = 0x5e09f8d2; // Live Harvest prompt on the hand-gathered bush.
+constexpr uint32_t kPickVerb = 0x02e92eeb;    // Pick prompt on the mushroom.
+constexpr uint32_t kCollectVerb = 0x9095e8bd; // Collect prompt on the plant by the base.
+constexpr uint32_t kTearOutVerb = 0x2cbee107; // Tear out prompt on dried-up plants (plant fiber); seedlings offer Repot.
+constexpr uint32_t kActor = 0x009e8b34;       // keen::ecs::Actor
+
+// Other offer verbs, logged once each (to find the ones still worth gathering).
+void NoteVerb(uint32_t verb, uint32_t entity, float distance)
+{
+    static std::mutex lock;
+    static uint32_t seen[64];
+    static int count = 0;
+    {
+        std::lock_guard<std::mutex> guard(lock);
+        for (int i = 0; i < count; ++i)
+            if (seen[i] == verb)
+                return;
+        if (count == 64)
+            return;
+        seen[count++] = verb;
+    }
+    Log("arealoot: offer verb %08x (e%u, %.1f m) is not gathered", verb, entity, distance);
+}
+
+bool HostedWorld(uint64_t* ctx);
+void LogLoot(uint64_t* ctx, const char* kind, uint32_t entity, uint16_t tries);
+
+// True while the player is in an action (a swing): accepting an offer then interrupts it, as
+// pressing E does (a grappling-hook swing drops). Actor + 0 holds the running action's id, 0
+// when there is none. Read straight from the entity record, without calling into the game.
+bool InAction(uint64_t* ctx, uint32_t player)
+{
+    uint8_t* actor = ComponentOf(WorldRecord(ctx, player), TypeIndex(ctx, kActor));
+    return actor && *reinterpret_cast<uint32_t*>(actor);
+}
+
+// A ripe crop or wild plant from the list (null: not on it; see the Harvest rule at the scan).
+const PlantTemplate* WildOrRipe(const uint8_t* guid)
+{
+    auto end = std::end(kPlantTemplates);
+    auto at = std::lower_bound(std::begin(kPlantTemplates), end, guid,
+        [](const PlantTemplate& t, const uint8_t* g) { return memcmp(t.guid, g, 16) < 0; });
+    return at != end && memcmp(at->guid, guid, 16) == 0 ? at : nullptr;
+}
+
+// Logged once per template (and kind).
+void NoteTemplate(const uint8_t* g, uint32_t entity, float distance, const char* what, uint8_t kind = 0)
+{
+    static std::mutex lock;
+    static uint8_t seen[256][17];
+    static int count = 0;
+    {
+        std::lock_guard<std::mutex> guard(lock);
+        for (int i = 0; i < count; ++i)
+            if (!memcmp(seen[i], g, 16) && seen[i][16] == kind)
+                return;
+        if (count == 256)
+            return;
+        memcpy(seen[count], g, 16);
+        seen[count++][16] = kind;
+    }
+    Log("arealoot: template %08x-%04x-%04x-%02x%02x-%02x%02x%02x%02x%02x%02x (e%u, %.1f m) %s",
+        *reinterpret_cast<const uint32_t*>(g), *reinterpret_cast<const uint16_t*>(g + 4),
+        *reinterpret_cast<const uint16_t*>(g + 6), g[8], g[9], g[10], g[11], g[12], g[13], g[14], g[15],
+        entity, distance, what);
+}
+
+// Loot-all targets: entities found by query A (and, if B is set, also by query B).
+uint32_t g_queryA = 0xb19528a9; // keen::ecs::Inventory
+uint32_t g_queryB = 0x6158772c; // keen::ecs::DestroyOnLoot
+std::atomic<uint32_t> g_lastFoundA{0}, g_lastFoundB{0}, g_sent{0};
+// Before "loot all", accept the target's interaction offer like pressing E (rolls a corpse's
+// random loot, which only exists after the first search).
+bool g_acceptFirst = true;
+uint32_t g_acceptOffer = 1;
+constexpr uint32_t kAcceptOfferedInteractionEvent = 0x82e404b2; // keen::ecs::AcceptOfferedInteractionEvent
+
+struct Attempt {
+    uint32_t entity;
+    ULONGLONG at;
+    uint16_t tries;
+    uint32_t contents, bags; // sums, as of the last try
+};
+Attempt g_attempts[512];
+std::mutex g_attemptLock;
+
+// True if it is time to try this entity (and records the try, in *tries if asked). Each try that changed nothing waits
+// twice as long as the one before (0.5 s to 16 s), and after kMaxTries the entity is left until what it holds or what
+// the player carries changes: with a full backpack every try made the game say "Inventory full" again.
+bool Due(uint32_t entity, uint32_t contents, uint32_t bags, uint16_t* tries = nullptr)
+{
+    std::lock_guard<std::mutex> lock(g_attemptLock);
+    ULONGLONG now = GetTickCount64();
+    Attempt* oldest = &g_attempts[0];
+    for (Attempt& a : g_attempts) {
+        if (a.entity == entity) {
+            if (a.contents != contents) { // some of it was taken, or it only now rolled its loot
+                a.contents = contents;
+                a.tries = 0;
+            }
+            if (a.tries >= kMaxTries && a.bags == bags)
+                return false;
+            if (now - a.at < (kRetryMs << (a.tries ? (a.tries < kMaxTries ? a.tries - 1 : kMaxTries - 1) : 0)))
+                return false;
+            a.at = now;
+            a.bags = bags;
+            if (a.tries < kMaxTries) ++a.tries;
+            if (tries) *tries = a.tries;
+            return true;
+        }
+        if (a.at < oldest->at)
+            oldest = &a;
+    }
+    *oldest = {entity, now, 1, contents, bags};
+    if (tries) *tries = 1;
+    return true;
+}
+
+// --- leaving items ---------------------------------------------------------------------------
+//
+// "Loot all" is one event for a whole corpse. What a player does not take stays in it: the game's own "loot this
+// container" (immediate_loot_action) fetches the container's Inventory with one call and skips slots without an item,
+// so for the events this mod sends, that call gets a copy with the unwanted slots blank. The corpse itself is not
+// touched: its prompt still offers everything, and pressing E takes it.
+using InventoryOfFn = uint32_t* (*)(void* world, uint8_t* record, void* accessor);
+InventoryOfFn g_inventoryOf = nullptr;
+constexpr int kStacks = 8;
+
+struct PartialLoot {
+    void* world;
+    uint32_t container;
+    ULONGLONG until;
+    uint16_t stateType; // of a piece of gear's own data; 0xffff: the player's gear level does not count here
+    std::shared_ptr<const Judge> judge;
+};
+
+// How good a piece of gear in a corpse or chest is, as its own data entity says.
+filters::Piece PieceOf(void* world, uint16_t stateType, uint32_t item, uint32_t piece)
+{
+    if (!item || !piece || stateType == 0xffff || !A.salvaging || !itemdb::Levelled(item)) return {};
+    const uint8_t* state = ComponentOf(RecordIn(world, piece), stateType);
+    if (!state || *reinterpret_cast<const uint32_t*>(state + A.stateItem) != item) return {};
+    return {state[A.stateLevel], state[A.stateRarity], salvage::Available() && itemdb::Salvageable(item)};
+}
+PartialLoot g_partial[64];
+std::mutex g_partialLock;
+std::atomic<ULONGLONG> g_partialUntil{0}; // none is waiting after this
+
+void TakeOnlyWanted(void* world, uint32_t container, const std::shared_ptr<const Judge>& judge, uint16_t stateType)
+{
+    const ULONGLONG now = GetTickCount64();
+    std::lock_guard<std::mutex> lock(g_partialLock);
+    PartialLoot* slot = &g_partial[0];
+    for (PartialLoot& p : g_partial) {
+        if (p.world == world && p.container == container) { slot = &p; break; }
+        if (p.until < slot->until) slot = &p;
+    }
+    *slot = {world, container, now + 500, stateType, judge}; // the event is handled in this tick or the next
+    g_partialUntil = now + 500;
+}
+
+uint32_t* InventoryOfHook(void* world, uint8_t* record, void* accessor)
+{
+    uint32_t* inventory = g_inventoryOf(world, record, accessor);
+    greeneye::Lease lease;
+    const ULONGLONG now = GetTickCount64();
+    if (!lease || !inventory || now >= g_partialUntil.load()) return inventory;
+    std::shared_ptr<const Judge> judge;
+    uint16_t stateType = 0xffff;
+    {
+        std::lock_guard<std::mutex> lock(g_partialLock);
+        for (PartialLoot& p : g_partial)
+            if (p.world == world && now < p.until && RecordIn(world, p.container) == record) judge = p.judge, stateType = p.stateType;
+    }
+    if (!judge) return inventory;
+    static thread_local uint32_t copy[kStacks * 3];
+    memcpy(copy, inventory, sizeof(copy));
+    for (int i = 0; i < kStacks; ++i)
+        if (copy[i * 3] && !judge->Takes(copy[i * 3], PieceOf(world, stateType, copy[i * 3], copy[i * 3 + 2]))) copy[i * 3] = 0;
+    return copy;
+}
+
+// The item ids and counts of an entity's Inventory; false: it has none. sum changes with the contents.
+struct Stacks {
+    uint32_t id[kStacks] = {}, count[kStacks] = {}, piece[kStacks] = {}; // piece: gear's own data entity
+    uint32_t sum = 0;
+    int filled = 0;
+};
+bool ReadStacks(uint64_t* ctx, uint32_t entity, Stacks& out)
+{
+    auto inventory = reinterpret_cast<const uint32_t*>(Component(ctx, entity, Id("keen::ecs::Inventory")));
+    if (!inventory) return false;
+    out.sum = 0x811c9dc5u;
+    for (int i = 0; i < kStacks; ++i) {
+        out.id[i] = inventory[i * 3], out.count[i] = inventory[i * 3 + 1], out.piece[i] = inventory[i * 3 + 2];
+        if (!out.id[i]) continue;
+        ++out.filled;
+        out.sum = ((out.sum ^ out.id[i]) * 0x01000193u ^ out.count[i]) * 0x01000193u;
+    }
+    return true;
+}
+
+bool BossCorpse(uint64_t* ctx, uint32_t entity)
+{
+    uint8_t guid[16];
+    if (TemplateGuid(ctx, entity, guid))
+        for (const auto& boss : kBossCorpses)
+            if (!memcmp(boss, guid, 16)) return true;
+    char name[160];
+    return TemplateName(ctx, entity, name, sizeof(name)) && (strstr(name, "_boss") || strstr(name, "_elite"));
+}
+
+// What a player lost by dying (Base_LootContainer_Player_LootCorpse_Tombstone), not loot.
+bool LostBackpack(uint64_t* ctx, uint32_t entity)
+{
+    char name[160];
+    return !TemplateName(ctx, entity, name, sizeof(name)) || strstr(name, "tombstone") || strstr(name, "player");
+}
+
+// Taken already (it only waits for its despawn): asking again would hand its yield out a second time.
+// A wasp nest: it says Harvest, but it is a switch with nothing in it. Switched on it breaks (DestroyOnState), and its honey
+// and wax fall out as loose loot. (The growths in the Shroud have a switch too, but they are looted like a bush.)
+bool BreaksOpen(uint64_t* ctx, uint32_t entity)
+{
+    return Component(ctx, entity, Id("keen::ecs::InteractionToggle")) && Component(ctx, entity, Id("keen::ecs::DestroyOnState")) &&
+           !Component(ctx, entity, Id("keen::ecs::DefaultInventory"));
+}
+bool AlreadyTaken(uint64_t* ctx, uint32_t entity)
+{
+    // Broken, and about to be gone: a second time would switch it back.
+    if (BreaksOpen(ctx, entity)) {
+        const uint8_t* state = Component(ctx, entity, Id("keen::ecs::ServerToggleState"));
+        return !state || *state;
+    }
+    if (!A.taken) return false;
+    const uint8_t* d = Component(ctx, entity, Id("keen::ecs::DestroyOnLoot"));
+    return d && d[A.shouldDestroy];
+}
+
+// What stayed where it is although its player may expect it to be taken (left_rule.h), for a message to them.
+struct LeftFor {
+    uint64_t account;
+    left::Left what;
+    ULONGLONG at;
+};
+std::mutex g_leftLock;
+left::Told g_leftTold;
+std::vector<LeftFor> g_left;
+std::atomic<bool> g_anyLeft{false};
+#ifdef AL_DEV
+std::atomic<float> g_near{left::kNear}; // "/loot salvage test near <meters>": the message from farther away, and every item it was about
+#else
+constexpr float g_near = left::kNear;
+#endif
+
+void Note(uint64_t account, const left::Left& what)
+{
+    const ULONGLONG now = GetTickCount64();
+    std::lock_guard<std::mutex> lock(g_leftLock);
+    if (!account || g_left.size() >= 64 || !g_leftTold.Due(account, what, now)) return;
+    g_left.push_back({account, what, now});
+    g_anyLeft = true;
+    if (what.item) Log("loot: item %u stays, %lld of it with a limit of %lld (account %llX)", what.item, what.have, what.limit, account);
+    else Log("loot: nothing is taken for account %llX: only what is on their list, and it is empty", account);
+}
+
+void NoteLeft(const Judge& judge, uint32_t item)
+{
+    left::Left what;
+    const int kind = itemdb::Kind(item);
+#ifdef AL_DEV
+    if (static std::vector<uint32_t> seen; g_near > left::kNear && std::find(seen.begin(), seen.end(), item) == seen.end())
+        seen.push_back(item), Log("left: item %u is looked at, %lld of it", item, judge.Have(item));
+#endif
+    if (left::News(*judge.rules, item, kind, kind == filters::kMoney, judge.Have(item), judge.limit, what)) Note(judge.account, what);
+}
+
+const int64_t* PlaceOf(uint64_t* ctx, uint32_t entity) // x, y, z, with 32 bits of fraction; null: nowhere
+{
+    const uint8_t* t = Component(ctx, entity, kStaticTransform);
+    return reinterpret_cast<const int64_t*>(t ? t : Component(ctx, entity, kCurrentTransform));
+}
+
+// "Inside bases" is off and it lies in one. The player may stand well outside: the radius can reach in from there.
+bool InBaseLeftAlone(uint64_t* ctx, const Judge& judge, uint32_t entity)
+{
+    if (judge.how.on[filters::kBases] || !judge.bases) return false;
+    const int64_t* at = PlaceOf(ctx, entity);
+    return at && judge.bases->Inside(at[0] * 2.3283064e-10f, at[1] * 2.3283064e-10f, at[2] * 2.3283064e-10f);
+}
+
+bool StandsAt(uint64_t* ctx, uint32_t entity)
+{
+    const int64_t *at = PlaceOf(ctx, entity), *me = reinterpret_cast<const int64_t*>(ctx[A.ctxPosition]);
+    if (!at) return false;
+    float sum = 0;
+    for (int i = 0; i < 3; ++i) {
+        const float d = (at[i] - me[i]) * 2.3283064e-10f;
+        sum += d * d;
+    }
+    return sum <= g_near * g_near;
+}
+
+// Of a corpse or a chest the player stands at.
+void NoteLeft(uint64_t* ctx, const Judge& judge, uint32_t entity, const uint32_t* items, int count)
+{
+    if (!StandsAt(ctx, entity)) return;
+    for (int i = 0; i < count; ++i)
+        if (items[i]) NoteLeft(judge, items[i]);
+}
+
+int TakeLeft(uint64_t account, left::Left* out, int max)
+{
+    const ULONGLONG now = GetTickCount64();
+    std::lock_guard<std::mutex> lock(g_leftLock);
+    int n = 0;
+    std::erase_if(g_left, [&](const LeftFor& l) {
+        if (l.account == account && n < max) return out[n++] = l.what, true;
+        return now - l.at > 30000;
+    });
+    g_anyLeft = !g_left.empty();
+    return n;
+}
+
+// A corpse is searched first, as pressing E does, and looted once the game has accepted that: a
+// boss's special item (the Scavenger Matron's Almanac) was lost when "loot all" came in the same
+// tick, the corpse being destroyed by it.
+constexpr ULONGLONG kSearchSettleMs = 500;   // from the game accepting the search to the loot
+constexpr ULONGLONG kSearchTimeoutMs = 2000; // not accepted by then: loot anyway, as before
+constexpr ULONGLONG kSearchForgetMs = 60000; // an entity id can come back as another corpse
+
+struct CorpseSearch {
+    void* world;
+    uint32_t corpse, offer, player;
+    ULONGLONG at, acceptedAt;
+};
+CorpseSearch g_searches[64];
+std::mutex g_searchLock;
+
+enum class SearchStep { LootNow, SendAccept, Wait };
+
+// What to do about a corpse (offer: its interaction offer, null if none yet); *offerId is the offer to name.
+SearchStep NextSearchStep(void* world, uint32_t corpse, uint32_t player, const uint8_t* offer, uint32_t* offerId)
+{
+    std::lock_guard<std::mutex> lock(g_searchLock);
+    ULONGLONG now = GetTickCount64();
+    CorpseSearch* oldest = &g_searches[0];
+    for (CorpseSearch& s : g_searches) {
+        if (s.world == world && s.corpse == corpse && now - s.at < kSearchForgetMs) {
+            if (!s.offer) { // seen before its offer came up
+                if (!offer)
+                    return now - s.at >= kSearchTimeoutMs ? SearchStep::LootNow : SearchStep::Wait;
+                if (Offered(offer)) {
+                    s.offer = *offerId = U32(offer + A.offerId);
+                    s.player = player;
+                    s.at = now;
+                    return SearchStep::SendAccept;
+                }
+                return now - s.at >= kSearchTimeoutMs ? SearchStep::LootNow : SearchStep::Wait;
+            }
+            *offerId = s.offer;
+            if (!offer)
+                return now - s.at >= kSearchTimeoutMs ? SearchStep::LootNow : SearchStep::Wait;
+            if (!s.acceptedAt && U32(offer + A.offerAccepted) == s.offer)
+                s.acceptedAt = now;
+            if (s.acceptedAt ? now - s.acceptedAt >= kSearchSettleMs && s.player == player
+                             : now - s.at >= kSearchTimeoutMs)
+                return SearchStep::LootNow;
+            return SearchStep::Wait;
+        }
+        if (s.at < oldest->at)
+            oldest = &s;
+    }
+    // A new corpse often has no offer yet in its first ticks: wait for one (kSearchTimeoutMs), and
+    // loot as before if none comes up.
+    if (!offer || !Offered(offer)) {
+        *oldest = {world, corpse, 0, player, now, 0};
+        return SearchStep::Wait;
+    }
+    *offerId = U32(offer + A.offerId);
+    *oldest = {world, corpse, *offerId, player, now, 0};
+    return SearchStep::SendAccept;
+}
+
+struct QueryList {
+    uint8_t* data;
+    uint64_t count;
+    uint64_t capacity;
+    void* grow; // null: capacity is never exceeded in a 40 m box
+    uint64_t reserved;
+};
+
+void LootCorpses(uint64_t* ctx, const std::shared_ptr<const Judge>& judge)
+{
+    auto* world = reinterpret_cast<void*>(ctx[0]);
+    auto* pos = reinterpret_cast<int64_t*>(ctx[A.ctxPosition]);
+    void* writer = reinterpret_cast<void*>(ctx[A.ctxWriter]);
+    if (!world || !pos || !writer)
+        return;
+    float x = pos[0] * 2.3283064e-10f, y = pos[1] * 2.3283064e-10f, z = pos[2] * 2.3283064e-10f, r = judge->how.Meters();
+    alignas(16) float box[8] = {x - r, y - r, z - r, 0, x + r, y + r, z + r, 0};
+    static thread_local uint8_t entries[2048 * 16];
+    static thread_local uint8_t entriesB[2048 * 16];
+    QueryList list{entries, 0, 2048, nullptr, 0};
+    g_spatialQuery(world, &list, reinterpret_cast<void*>(ctx[A.ctxIndex]), box, g_queryA, 0);
+    g_lastFoundA = static_cast<uint32_t>(list.count);
+    QueryList listB{entriesB, 0, 2048, nullptr, 0};
+    if (g_queryB) {
+        g_spatialQuery(world, &listB, reinterpret_cast<void*>(ctx[A.ctxIndex]), box, g_queryB, 0);
+        g_lastFoundB = static_cast<uint32_t>(listB.count);
+    }
+    if (!list.count)
+        return;
+    uint32_t idBuf = 0;
+    uint32_t player = *g_entityIdOf(world, &idBuf);
+    if (g_acceptFirst && InAction(ctx, player))
+        return;
+    for (uint64_t i = 0; i < list.count && i < list.capacity; ++i) {
+        uint32_t corpse;
+        float distanceSquared;
+        memcpy(&corpse, entries + i * 16, 4);
+        memcpy(&distanceSquared, entries + i * 16 + 4, 4);
+        if (!corpse || !(distanceSquared <= r * r) || InBaseLeftAlone(ctx, *judge, corpse))
+            continue;
+        if (g_queryB) {
+            bool inB = false;
+            for (uint64_t k = 0; k < listB.count && k < listB.capacity && !inB; ++k)
+                inB = memcmp(entriesB + k * 16, &corpse, 4) == 0;
+            if (!inB)
+                continue;
+        }
+        // Nothing in it for this player: not touched, not even searched, so its prompt stays for picking by hand.
+        Stacks stacks;
+        const bool lost = LostBackpack(ctx, corpse); // their own gear comes back whatever its level
+        const uint16_t stateType = lost ? uint16_t(0xffff) : TypeIndex(ctx, Id("keen::ecs::ItemState"));
+        auto takes = [&](int k) { return stacks.id[k] && judge->Takes(stacks.id[k], PieceOf(world, stateType, stacks.id[k], stacks.piece[k])); };
+        if (ReadStacks(ctx, corpse, stacks) && stacks.filled) {
+            bool wanted = false;
+            for (int k = 0; k < kStacks && !wanted; ++k) wanted = takes(k);
+            NoteLeft(ctx, *judge, corpse, stacks.id, kStacks);
+            if (!wanted) {
+                LogLoot(ctx, "left, not wanted or at the limit:", corpse, 0);
+                continue;
+            }
+        }
+        if (!judge->how.on[filters::kBosses] && BossCorpse(ctx, corpse)) {
+            LogLoot(ctx, "left to the player, boss or elite:", corpse, 0);
+            continue;
+        }
+        uint32_t offerId = 0;
+        uint16_t tries = 0;
+        if (g_acceptFirst) {
+            SearchStep step = NextSearchStep(world, corpse, player, Component(ctx, corpse, kInteractionRuntime), &offerId);
+            if (step == SearchStep::Wait)
+                continue;
+            if (step == SearchStep::SendAccept) {
+                LogLoot(ctx, "search", corpse, 0);
+                if (!NewEvent(ctx, kAcceptOfferedInteractionEvent, A.accept, player, corpse, offerId))
+                    return;
+                continue; // the loot follows once the game has accepted
+            }
+        }
+        if (!Due(corpse, stacks.sum, judge->bag ? judge->bag->sum : 0, &tries))
+            continue;
+        TakeOnlyWanted(world, corpse, judge, stateType);
+        if (judge->rules->salvage.on && !lost)
+            for (int k = 0; k < kStacks; ++k)
+                if (takes(k)) salvage::Taking(ctx, judge->account, stacks.id[k], stacks.piece[k]);
+        ++g_sent;
+        LogLoot(ctx, tries >= kMaxTries ? "last try on" : "loot all", corpse, tries);
+        if (!LootEvent(ctx, player, corpse, offerId, true))
+            return;
+    }
+}
+
+// Gather through the actual offered interaction. Never issue arbitrary interaction ids,
+// and never bypass disabled offers or use tool attacks.
+
+// Harvest targets whose offer we accepted, with the offer id, until the loot is sent.
+struct Accepted { uint32_t target, offer, player; ULONGLONG at; };
+Accepted g_accepted[64];
+std::mutex g_acceptedLock;
+
+// The player's targets still waiting for their loot (copied out of the lock).
+int AcceptedFor(uint32_t player, Accepted* out, int max)
+{
+    std::lock_guard<std::mutex> lock(g_acceptedLock);
+    ULONGLONG now = GetTickCount64();
+    int n = 0;
+    for (Accepted& a : g_accepted)
+        if (a.target && a.player == player && now - a.at < 3000 && n < max)
+            out[n++] = a;
+    return n;
+}
+
+bool AcceptedByUs(uint32_t target)
+{
+    std::lock_guard<std::mutex> lock(g_acceptedLock);
+    ULONGLONG now = GetTickCount64();
+    for (Accepted& a : g_accepted)
+        if (a.target == target && now - a.at < 3000)
+            return true;
+    return false;
+}
+
+void RememberAccepted(uint32_t target, uint32_t offer, uint32_t player)
+{
+    std::lock_guard<std::mutex> lock(g_acceptedLock);
+    Accepted* slot = &g_accepted[0];
+    for (Accepted& a : g_accepted) {
+        if (a.target == target) { slot = &a; break; }
+        if (a.at < slot->at) slot = &a;
+    }
+    *slot = {target, offer, player, GetTickCount64()};
+}
+
+void ForgetAccepted(uint32_t target)
+{
+    std::lock_guard<std::mutex> lock(g_acceptedLock);
+    for (Accepted& a : g_accepted)
+        if (a.target == target) a = {};
+}
+
+// Interaction offers the spatial index may not keep: it once lacked world-placed (scene) objects such as wild
+// berry bushes. Only the world that runs the interactions has them (the dedicated server, or the
+// game hosting an offline or hosted world; a joined client's world has a few dynamic objects), so
+// walk that world's entity map.
+//
+// Positions: CurrentTransform (dynamic) or StaticTransform (scene), int64 x, y, z, 32.32.
+
+// Appends (entity, distance^2) rows for entities with an interaction offer within r of (x, y, z)
+// that are not already in the list. Returns false if the walk faulted.
+bool WalkOffers(uint64_t* ctx, QueryList& list, float x, float y, float z, float r)
+{
+    uint16_t offerType = TypeIndex(ctx, kInteractionRuntime);
+    if (offerType == 0xffff)
+        return true;
+    uint16_t staticType = TypeIndex(ctx, kStaticTransform), currentType = TypeIndex(ctx, kCurrentTransform);
+    __try {
+        Entities all;
+        if (!EntitiesOf(reinterpret_cast<void*>(ctx[0]), all))
+            return true;
+        const uint64_t have = std::min(list.count, list.capacity);
+        for (uint64_t slot = 0; slot < all.capacity && list.count < list.capacity; ++slot) {
+            if (!(slot & 63) && !all.bits[slot >> 6]) {
+                slot += 63;
+                continue;
+            }
+            if (!all.Used(slot))
+                continue;
+            uint8_t* record = all.records[slot];
+            if (!record || !ComponentOf(record, offerType))
+                continue;
+            uint32_t entity = all.ids[slot];
+            uint8_t* t = ComponentOf(record, staticType);
+            if (!t) t = ComponentOf(record, currentType);
+            if (!t)
+                continue;
+            auto p = reinterpret_cast<int64_t*>(t);
+            float dx = p[0] * 2.3283064e-10f - x, dy = p[1] * 2.3283064e-10f - y, dz = p[2] * 2.3283064e-10f - z;
+            float d2 = dx * dx + dy * dy + dz * dz;
+            if (!(d2 <= r * r))
+                continue;
+            bool dup = false;
+            for (uint64_t k = 0; k < have && !dup; ++k)
+                dup = memcmp(list.data + k * 16, &entity, 4) == 0;
+            if (dup)
+                continue;
+            uint8_t* row = list.data + list.count * 16;
+            memset(row, 0, 16);
+            memcpy(row, &entity, 4);
+            memcpy(row + 4, &d2, 4);
+            ++list.count;
+        }
+        return true;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        return false;
+    }
+}
+
+// The game's own search has all of them by now (7952 of 7952, "/loot salvage test reach", 2026-12-24) and takes a few
+// microseconds, the walk milliseconds, whatever the radius. So it only looks every ten seconds whether that still holds, and
+// goes along with every search again once it does not.
+bool BackupWalk(uint64_t* ctx, QueryList& list, float x, float y, float z, float r, ULONGLONG now)
+{
+    static std::atomic<bool> needed{false};
+    static std::atomic<ULONGLONG> next{0};
+    ULONGLONG due = next.load();
+    if (!needed && (now < due || !next.compare_exchange_strong(due, now + 10000))) return true;
+    const uint64_t before = std::min(list.count, list.capacity);
+    if (!WalkOffers(ctx, list, x, y, z, r)) return false;
+    if (list.count > before && list.count < list.capacity && !needed.exchange(true))
+        Log("arealoot: the game's search misses %llu things to interact with; walking the world for them", static_cast<unsigned long long>(list.count - before));
+    return true;
+}
+
+// --- what Auto Loot goes for, in the log -------------------------------------------------------
+//
+// A line per target when it is first tried and whenever what it holds changes: a corpse rolls its
+// loot on the first search, so its first line often reads empty. These say what the game was asked
+// to do, not that the items arrived. Item ids only: their names need the item database, which only
+// a hook on the lookup gives (and a hot reload can't add a hook).
+constexpr uint32_t kInventoryComponent = 0xb19528a9; // keen::ecs::Inventory: 8 x {itemId, count, pide}
+struct LootSeen { uint32_t entity, sum; };
+LootSeen g_lootSeen[512];
+size_t g_lootSeenNext = 0;
+std::mutex g_lootSeenLock;
+
+// True the first time an entity comes by, and with changes also when sum differs from last time.
+bool LootIsNews(uint32_t entity, uint32_t sum, bool changes)
+{
+    std::lock_guard<std::mutex> lock(g_lootSeenLock);
+    for (LootSeen& seen : g_lootSeen) {
+        if (seen.entity != entity)
+            continue;
+        if (!changes || seen.sum == sum)
+            return false;
+        seen.sum = sum;
+        return true;
+    }
+    g_lootSeen[g_lootSeenNext] = {entity, sum};
+    g_lootSeenNext = (g_lootSeenNext + 1) % std::size(g_lootSeen);
+    return true;
+}
+
+// "item id xcount, ..." for the entity's Inventory; returns a sum of it.
+uint32_t LootContents(uint64_t* ctx, uint32_t entity, char* out, size_t size)
+{
+    uint8_t* inventory = Component(ctx, entity, kInventoryComponent);
+    if (!inventory) {
+        snprintf(out, size, "no inventory");
+        return 1;
+    }
+    uint32_t sum = 0x811c9dc5;
+    size_t used = 0;
+    out[0] = 0;
+    for (int slot = 0; slot < 8; ++slot) {
+        auto stack = reinterpret_cast<const uint32_t*>(inventory + slot * 12);
+        if (!stack[0])
+            continue;
+        sum = (sum ^ stack[0]) * 0x01000193;
+        sum = (sum ^ stack[1]) * 0x01000193;
+        if (used < size) {
+            int n = snprintf(out + used, size - used, "%sitem %u x%u", used ? ", " : "", stack[0], stack[1]);
+            used += n > 0 ? static_cast<size_t>(n) : 0;
+        }
+    }
+    if (!out[0])
+        snprintf(out, size, "empty");
+    return sum;
+}
+
+void LogLootLine(uint64_t* ctx, const char* kind, uint32_t entity, uint16_t tries, const char* contents)
+{
+    auto me = reinterpret_cast<int64_t*>(ctx[A.ctxPosition]);
+    float x = 0, y = 0, z = 0, distance = -1;
+    uint8_t* t = Component(ctx, entity, kStaticTransform);
+    if (!t) t = Component(ctx, entity, kCurrentTransform);
+    if (t) {
+        auto p = reinterpret_cast<int64_t*>(t);
+        x = p[0] * 2.3283064e-10f, y = p[1] * 2.3283064e-10f, z = p[2] * 2.3283064e-10f;
+        float dx = x - me[0] * 2.3283064e-10f, dy = y - me[1] * 2.3283064e-10f, dz = z - me[2] * 2.3283064e-10f;
+        distance = sqrtf(dx * dx + dy * dy + dz * dz);
+    }
+    uint8_t g[16]{};
+    TemplateGuid(ctx, entity, g);
+    uint32_t idBuf = 0;
+    uint32_t player = *g_entityIdOf(reinterpret_cast<void*>(ctx[0]), &idBuf);
+    Log("loot: %s e%u at %.1f %.1f %.1f (%.1f m), player %u, %s, try %u, template %08x-%04x-%04x-%02x%02x-%02x%02x%02x%02x%02x%02x: %s",
+        kind, entity, x, y, z, distance, player, HostedWorld(ctx) ? "hosted" : "joined", tries,
+        *reinterpret_cast<const uint32_t*>(g), *reinterpret_cast<const uint16_t*>(g + 4),
+        *reinterpret_cast<const uint16_t*>(g + 6), g[8], g[9], g[10], g[11], g[12], g[13], g[14], g[15], contents);
+}
+
+void LogLoot(uint64_t* ctx, const char* kind, uint32_t entity, uint16_t tries)
+{
+    char contents[256];
+    uint32_t sum = LootContents(ctx, entity, contents, sizeof(contents));
+    if (LootIsNews(entity, sum, true))
+        LogLootLine(ctx, kind, entity, tries, contents);
+}
+
+// Loose items in pickup range, once each, before the game's pass takes them. In range is not picked
+// up: the game still wants a line of sight.
+void LogPickups(uint64_t* ctx, float r)
+{
+    auto world = reinterpret_cast<void*>(ctx[0]);
+    auto pos = reinterpret_cast<int64_t*>(ctx[A.ctxPosition]);
+    if (!world || !pos)
+        return;
+    float x = pos[0] * 2.3283064e-10f, y = pos[1] * 2.3283064e-10f, z = pos[2] * 2.3283064e-10f;
+    alignas(16) float box[8] = {x - r, y - r, z - r, 0, x + r, y + r, z + r, 0};
+    static thread_local uint8_t entries[2048 * 16];
+    QueryList list{entries, 0, 2048, nullptr, 0};
+    g_spatialQuery(world, &list, reinterpret_cast<void*>(ctx[A.ctxIndex]), box, A.pickupType, 0);
+    for (uint64_t i = 0; i < list.count && i < list.capacity; ++i) {
+        uint32_t entity;
+        float distanceSquared;
+        memcpy(&entity, entries + i * 16, 4);
+        memcpy(&distanceSquared, entries + i * 16 + 4, 4);
+        if (!entity || !(distanceSquared <= r * r))
+            continue;
+        char contents[256];
+        uint32_t sum = LootContents(ctx, entity, contents, sizeof(contents));
+        if (LootIsNews(entity, sum, false))
+            LogLootLine(ctx, "pickup in range", entity, 0, contents);
+    }
+}
+
+// Loose items a player leaves are taken out of the list the game's own pickup works through (its one spatial query).
+SpatialQueryFn g_systemQuery = nullptr; // what the loot system's call goes to
+constexpr float kHandReach = 3.5f;      // the game's own reach
+
+struct Pass { // the loot system running for one player, with auto loot on for them
+    uint64_t* ctx;
+    const Judge* judge;
+    bool byHand; // they hold E: what is within the game's own reach is theirs to take
+};
+thread_local const Pass* t_pass = nullptr;
+
+// What a loose item is. The generic one (random loot, what a player dropped) carries it itself. One made for a certain
+// item (honey, wax, mushrooms, fur: 484 of 532 templates) is empty there, and only its template says it.
+const uint8_t* LooseData(uint64_t* ctx, uint32_t entity)
+{
+    if (!A.loose) return nullptr;
+    auto item = [](const uint8_t* c) { return *reinterpret_cast<const uint32_t*>(c + A.pickupData + A.pickupId); };
+    const uint8_t* own = Component(ctx, entity, A.pickupType);
+    if (!own || item(own)) return own;
+    const uint8_t* made = ecs::TemplatePart(WorldRecord(ctx, entity), TypeIndex(ctx, A.pickupType));
+    return made && itemdb::Info(item(made)) ? made : own;
+}
+
+// The item a loose item entity is, 0 unknown.
+uint32_t LooseItem(uint64_t* ctx, uint32_t entity)
+{
+    const uint8_t* c = LooseData(ctx, entity);
+    return c ? *reinterpret_cast<const uint32_t*>(c + A.pickupData + A.pickupId) : 0;
+}
+
+filters::Piece LoosePiece(uint64_t* ctx, uint32_t entity, uint32_t item)
+{
+    const uint8_t* c = item && A.loose && A.looseGear && itemdb::Levelled(item) ? LooseData(ctx, entity) : nullptr;
+    if (!c) return {};
+    return {c[A.pickupLevel], c[A.pickupRarity], salvage::Available() && itemdb::Salvageable(item)};
+}
+
+void DropUnwanted(QueryList* list, const Pass& pass)
+{
+    uint64_t kept = 0;
+    const float radius = pass.judge->how.Meters();
+    const uint64_t n = list->capacity && list->count > list->capacity ? list->capacity : list->count;
+    for (uint64_t i = 0; i < n; ++i) {
+        uint8_t* row = list->data + i * 16;
+        uint32_t entity;
+        float distanceSquared;
+        memcpy(&entity, row, 4);
+        memcpy(&distanceSquared, row + 4, 4);
+        const uint32_t item = entity ? LooseItem(pass.ctx, entity) : 0;
+        const bool inReach = pass.byHand && distanceSquared <= (kHandReach + 0.5f) * (kHandReach + 0.5f);
+        if (!inReach && !(distanceSquared <= radius * radius)) continue; // the search is a box: its corners lie outside the circle
+        if (!inReach && entity && InBaseLeftAlone(pass.ctx, *pass.judge, entity)) continue;
+        const bool takes = pass.judge->Takes(item, LoosePiece(pass.ctx, entity, item));
+        if (item && takes && pass.judge->rules->salvage.on && distanceSquared <= radius * radius) salvage::Taking(pass.ctx, pass.judge->account, item, 0);
+        if (item && !takes && distanceSquared <= g_near * g_near) NoteLeft(*pass.judge, item);
+        if (!inReach && entity && !takes) continue;
+        if (kept != i) memcpy(list->data + kept * 16, row, 16);
+        ++kept;
+    }
+    list->count = kept;
+}
+
+void DropUnwantedGuarded(QueryList* list, const Pass& pass)
+{
+    __try {
+        DropUnwanted(list, pass);
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        static std::atomic<bool> said{false};
+        if (!said.exchange(true)) Log("lists: reading the loose items faulted; they are taken as before");
+    }
+}
+
+void SystemQueryHook(void* world, void* list, void* index, const float* box, uint32_t typeHash, uint8_t flag)
+{
+    g_systemQuery(world, list, index, box, typeHash, flag);
+    greeneye::Lease lease;
+    if (lease && t_pass && A.loose)
+        DropUnwantedGuarded(static_cast<QueryList*>(list), *t_pass);
+}
+
+// Where a guarded pass faulted: the code's module and offset, and the address it read (logged with the fault).
+char g_faultWhere[160] = "";
+int FaultWhere(EXCEPTION_POINTERS* e)
+{
+    g_faultWhere[0] = 0;
+    if (!e || !e->ExceptionRecord) return EXCEPTION_EXECUTE_HANDLER;
+    const auto at = reinterpret_cast<uintptr_t>(e->ExceptionRecord->ExceptionAddress);
+    HMODULE owner = nullptr;
+    char path[MAX_PATH] = "?";
+    if (GetModuleHandleExA(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+                           reinterpret_cast<LPCSTR>(at), &owner))
+        GetModuleFileNameA(owner, path, sizeof(path));
+    const char* name = strrchr(path, '\\');
+    const unsigned long long read = e->ExceptionRecord->NumberParameters >= 2 ? e->ExceptionRecord->ExceptionInformation[1] : 0;
+    _snprintf_s(g_faultWhere, sizeof(g_faultWhere), _TRUNCATE, " at %s+0x%llx, address %llx", name ? name + 1 : path,
+                static_cast<unsigned long long>(owner ? at - reinterpret_cast<uintptr_t>(owner) : at), read);
+    return EXCEPTION_EXECUTE_HANDLER;
+}
+
+// A fault here only costs the log.
+void LogPickupsGuarded(uint64_t* ctx, float radius)
+{
+    static std::atomic<bool> off{false};
+    if (off)
+        return;
+    __try {
+        LogPickups(ctx, radius);
+    } __except (FaultWhere(GetExceptionInformation())) {
+        off = true;
+        Log("loot: reading the pickups faulted (0x%08X%s), no more pickup lines", GetExceptionCode(), g_faultWhere);
+    }
+}
+
+// A loose item the game's pass left lying within its own reach, with its Loot prompt showing: taken
+// the way that pass takes one, without its line of sight. Only within the game's reach (the larger
+// Auto Loot radius still needs a line of sight), so it doesn't reach into other rooms.
+constexpr uint32_t kLootVerb = 0x0af6b5cb;
+constexpr float kStuckReach = 3.5f;
+StuckPickups g_stuckPickups;
+std::mutex g_stuckLock;
+std::atomic<uint32_t> g_stuckTaken{0};
+
+// Nests this mod broke open a moment ago: what fell out of them is taken like a plant's yield, seen or not. Left to the
+// game's pass it would lie out of sight, and be gone after the next start (it is not saved).
+struct Broken { uint32_t player; const GatherTemplate* nest; float at[3]; ULONGLONG when; };
+Broken g_broken[16];
+std::mutex g_brokenLock;
+constexpr ULONGLONG kBrokenMs = 5000;
+constexpr float kBrokenReach = 4.0f; // they fall a little before they are taken
+
+const GatherTemplate* Gather(const uint8_t* guid);
+
+void RememberBroken(uint32_t player, const GatherTemplate* nest, const int64_t* at)
+{
+    if (!nest || !at) return;
+    std::lock_guard<std::mutex> lock(g_brokenLock);
+    Broken* oldest = &g_broken[0];
+    for (Broken& b : g_broken)
+        if (b.when < oldest->when) oldest = &b;
+    *oldest = {player, nest, {at[0] * 2.3283064e-10f, at[1] * 2.3283064e-10f, at[2] * 2.3283064e-10f}, GetTickCount64()};
+}
+
+#ifdef AL_DEV
+float g_testNest[3]; // "/loot salvage test nest <x> <y> <z>": as if a wasp nest had just been broken there
+std::atomic<bool> g_testNestSet{false};
+#endif
+
+// The loose items around a point that the game's pass doesn't take: the ones stuck at the player's feet, or a nest's own.
+void TakePickups(uint64_t* ctx, const Judge& judge, uint32_t player, const float* at, float r, const GatherTemplate* nest);
+
+void TakeStuckPickups(uint64_t* ctx, const Judge& judge, bool stuck)
+{
+    auto world = reinterpret_cast<void*>(ctx[0]);
+    auto pos = reinterpret_cast<int64_t*>(ctx[A.ctxPosition]);
+    auto writer = reinterpret_cast<uint8_t*>(ctx[A.ctxWriter]);
+    if (!world || !pos || !writer)
+        return;
+    uint32_t idBuf = 0;
+    const uint32_t player = *g_entityIdOf(world, &idBuf);
+    if (!player || InAction(ctx, player))
+        return;
+    if (stuck) {
+        const float at[3] = {pos[0] * 2.3283064e-10f, pos[1] * 2.3283064e-10f, pos[2] * 2.3283064e-10f};
+        TakePickups(ctx, judge, player, at, std::min(judge.how.Meters(), kStuckReach), nullptr);
+    }
+#ifdef AL_DEV
+    if (g_testNestSet.exchange(false)) {
+        const uint8_t wasps[16] = {0x96, 0xa6, 0xe4, 0xb2, 0x55, 0xf6, 0x38, 0x48, 0xb5, 0xa2, 0xb9, 0xf0, 0x98, 0x1e, 0x4d, 0x30};
+        int64_t at[3];
+        for (int i = 0; i < 3; ++i) at[i] = static_cast<int64_t>(g_testNest[i] * 4294967296.0);
+        RememberBroken(player, Gather(wasps), at);
+    }
+#endif
+    Broken mine[16];
+    int n = 0;
+    {
+        std::lock_guard<std::mutex> lock(g_brokenLock);
+        const ULONGLONG now = GetTickCount64();
+        for (const Broken& b : g_broken)
+            if (b.nest && b.player == player && now - b.when < kBrokenMs) mine[n++] = b;
+    }
+    for (int i = 0; i < n; ++i) TakePickups(ctx, judge, player, mine[i].at, kBrokenReach, mine[i].nest);
+}
+
+void TakePickups(uint64_t* ctx, const Judge& judge, uint32_t player, const float* at, float r, const GatherTemplate* nest)
+{
+    auto world = reinterpret_cast<void*>(ctx[0]);
+    const float x = at[0], y = at[1], z = at[2];
+    alignas(16) float box[8] = {x - r, y - r, z - r, 0, x + r, y + r, z + r, 0};
+    static thread_local uint8_t entries[256 * 16];
+    QueryList list{entries, 0, 256, nullptr, 0};
+    g_spatialQuery(world, &list, reinterpret_cast<void*>(ctx[A.ctxIndex]), box, A.pickupType, 0);
+    const ULONGLONG now = GetTickCount64();
+    for (uint64_t i = 0; i < list.count && i < list.capacity; ++i) {
+        uint32_t entity;
+        memcpy(&entity, entries + i * 16, 4);
+        if (!entity)
+            continue;
+        uint8_t* t = Component(ctx, entity, kStaticTransform);
+        if (!t) t = Component(ctx, entity, kCurrentTransform);
+        if (!t)
+            continue;
+        auto p = reinterpret_cast<int64_t*>(t);
+        const float dx = p[0] * 2.3283064e-10f - x, dy = p[1] * 2.3283064e-10f - y, dz = p[2] * 2.3283064e-10f - z;
+        if (dx * dx + dy * dy + dz * dz > r * r)
+            continue;
+        const uint8_t* offer = Component(ctx, entity, kInteractionRuntime);
+        if (!offer || !Offered(offer))
+            continue;
+        const uint32_t verb = VerbOf(offer);
+        if (verb != kLootVerb)
+            continue;
+        const uint32_t item = LooseItem(ctx, entity);
+        if (nest) {
+            const uint32_t* yields = kGatherYields + nest->first;
+            if (std::find(yields, yields + nest->yields, item) == yields + nest->yields)
+                continue; // something else that lies there
+        } else {
+            std::lock_guard<std::mutex> guard(g_stuckLock);
+            if (!g_stuckPickups.Seen(entity, now))
+                continue;
+        }
+        if (!judge.Takes(item, LoosePiece(ctx, entity, item)) || AlreadyTaken(ctx, entity))
+            continue;
+        uint16_t tries = 0;
+        if (!Due(entity, 0, judge.bag ? judge.bag->sum : 0, &tries))
+            continue;
+        if (!LootEvent(ctx, player, entity, U32(offer + A.offerId), true))
+            return;
+        if (tries == 1) {
+            if (!nest) ++g_stuckTaken;
+            char contents[256];
+            LootContents(ctx, entity, contents, sizeof(contents));
+            LogLootLine(ctx, nest ? "taking from the nest" : "taking stuck pickup", entity, tries, contents);
+        }
+    }
+}
+
+// --- crops -------------------------------------------------------------------------------------
+//
+// What may be taken is crop_rule.h's to say; this part reads what it needs. Several plants show wild plants' models while
+// they grow (cattails, reed, taro, pumpkin...), some with a prompt of their own, so the look or name of the entity says
+// nothing: pulling one of those up early costs the crop.
+using crops::Growth;
+using crops::PlantIs;
+
+const GatherTemplate* Gather(const uint8_t* guid)
+{
+    auto end = std::end(kGatherTemplates);
+    auto at = std::lower_bound(std::begin(kGatherTemplates), end, guid,
+        [](const GatherTemplate& t, const uint8_t* g) { return memcmp(t.guid, g, 16) < 0; });
+    return at != end && memcmp(at->guid, guid, 16) == 0 ? at : nullptr;
+}
+
+// The plant this entity belongs to, and the stage it is at.
+void ReadPlant(uint64_t* ctx, uint32_t entity, const uint8_t* guid, crops::Facts& f)
+{
+    if (!A.ripe) return;
+    __try {
+        const uint8_t* relation = Component(ctx, entity, Id("keen::ecs::OwnerRelationship"));
+        const uint32_t plant = relation ? *reinterpret_cast<const uint32_t*>(relation + A.owner) : 0;
+        if (!plant) return;
+        f.owned = true;
+        uint8_t* record = ecs::WorldRecord(ctx, plant);
+        const uint8_t* now = ecs::ComponentOf(record, TypeIndex(ctx, Id("keen::ecs::DynamicUpgrade")));
+        if (!now || !ecs::ComponentOf(record, TypeIndex(ctx, Id("keen::ecs::DynamicGrowth")))) return;
+        f.plant = PlantIs::Unreadable;
+        const uint8_t* upgrade = ecs::TemplatePart(record, TypeIndex(ctx, Id("keen::ecs::Upgrade")));
+        if (!upgrade) return;
+        f.stage = *reinterpret_cast<const int32_t*>(now + A.spawnedLevel);
+        f.plant = crops::ReadStage(upgrade + A.levels, {A.levelSize, A.level, A.levelEntity}, f.stage, guid, f.last);
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        if (f.owned) f.plant = PlantIs::Unreadable;
+    }
+}
+
+bool InBase(uint64_t* ctx)
+{
+    auto pos = reinterpret_cast<const int64_t*>(ctx[A.ctxPosition]);
+    const auto bases = stock::AllBases();
+    return bases && pos && bases->Inside(pos[0] * 2.3283064e-10f, pos[1] * 2.3283064e-10f, pos[2] * 2.3283064e-10f);
+}
+
+Growth GrowthOf(uint64_t* ctx, uint32_t entity, const uint8_t* guid, char* what, size_t size)
+{
+    char name[160] = "unnamed";
+    if (!TemplateName(ctx, entity, name, sizeof(name))) { // every plant's reads as one: without it, nothing says what this is
+        snprintf(what, size, "its template can't be read, left alone");
+        return Growth::Growing;
+    }
+    crops::Facts f;
+    ReadPlant(ctx, entity, guid, f);
+    if (const GatherTemplate* known = Gather(guid)) f.table = known->stage;
+    f.inBase = InBase(ctx);
+    f.plantName = strstr(name, "plant_growth") != nullptr;
+    f.listed = WildOrRipe(guid) != nullptr;
+    const Growth growth = crops::Judge(f);
+    const char* verdict = growth == Growth::Ripe ? "ripe" : growth == Growth::Growing ? "still growing, left alone" : f.owned ? "belongs to something that doesn't grow" : "wild";
+    if (f.plant == PlantIs::Read) snprintf(what, size, "%s: stage %d of %d, %s", name, f.stage, f.last, verdict);
+    else snprintf(what, size, "%s: %s%s", name, verdict, growth == Growth::Wild ? "" : f.table > 0 ? " (by its template)" : " (a plant the mod doesn't know)");
+    return growth;
+}
+
+// The plants to tear out: dried-up ones that give plant fiber, none of them a stage of a planted crop. A Tear out prompt on
+// anything else is left alone.
+bool DriedUp(const uint8_t* guid)
+{
+    const GatherTemplate* known = Gather(guid);
+    return known && known->stage == 0 && known->yields;
+}
+
+// Something in what a plant gives is wanted (a plant hands out all of its yield or nothing). Unknown plants are taken.
+bool YieldWanted(const uint8_t* guid, const Judge& judge)
+{
+    const GatherTemplate* known = Gather(guid);
+    if (!known || !known->yields) return true;
+    for (int i = 0; i < known->yields; ++i)
+        if (judge.Takes(kGatherYields[known->first + i])) return true;
+    return false;
+}
+
+#ifdef AL_DEV
+struct PlantRow {
+    uint32_t plant, stageEntity, ownerOfStage;
+    int spawned, last, first, count;
+    float x, y, z;
+};
+// Every plant that grows (Growth and Upgrade) in the world this process runs.
+int WalkPlants(uint64_t* ctx, PlantRow* out, int max)
+{
+    __try {
+        Entities all;
+        if (!EntitiesOf(reinterpret_cast<void*>(ctx[0]), all)) return -1;
+        const uint16_t growth = TypeIndex(ctx, Id("keen::ecs::Growth")), upgrade = TypeIndex(ctx, Id("keen::ecs::Upgrade"));
+        const uint16_t dynamic = TypeIndex(ctx, Id("keen::ecs::DynamicUpgrade")), owner = TypeIndex(ctx, Id("keen::ecs::OwnerRelationship"));
+        const uint16_t staticType = TypeIndex(ctx, kStaticTransform), currentType = TypeIndex(ctx, kCurrentTransform);
+        int n = 0;
+        for (uint64_t slot = 0; slot < all.capacity && n < max; ++slot) {
+            if (!all.Used(slot) || !all.records[slot]) continue;
+            uint8_t* record = all.records[slot];
+            if (!ecs::ComponentOf(record, growth)) continue;
+            const uint8_t* up = ecs::TemplatePart(record, upgrade);
+            if (!up) continue;
+            PlantRow& r = out[n++];
+            r = {};
+            r.plant = all.ids[slot];
+            const int32_t offset = *reinterpret_cast<const int32_t*>(up + A.levels);
+            r.count = *reinterpret_cast<const int32_t*>(up + A.levels + 4);
+            r.last = INT_MIN, r.first = INT_MAX;
+            for (int i = 0; offset && i < r.count && i < 64; ++i) {
+                const int level = *reinterpret_cast<const int32_t*>(up + A.levels + offset + i * A.levelSize + A.level);
+                r.last = level > r.last ? level : r.last, r.first = level < r.first ? level : r.first;
+            }
+            if (const uint8_t* now = ecs::ComponentOf(record, dynamic)) {
+                r.stageEntity = *reinterpret_cast<const uint32_t*>(now);
+                r.spawned = *reinterpret_cast<const int32_t*>(now + A.spawnedLevel);
+                if (r.stageEntity)
+                    if (const uint8_t* o = Component(ctx, r.stageEntity, Id("keen::ecs::OwnerRelationship"))) r.ownerOfStage = *reinterpret_cast<const uint32_t*>(o + A.owner);
+            } else r.spawned = -99;
+            const uint8_t* at = ecs::ComponentOf(record, staticType);
+            if (!at) at = ecs::ComponentOf(record, currentType);
+            if (at) {
+                auto p = reinterpret_cast<const int64_t*>(at);
+                r.x = p[0] * 2.3283064e-10f, r.y = p[1] * 2.3283064e-10f, r.z = p[2] * 2.3283064e-10f;
+            }
+        }
+        (void)owner;
+        return n;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        return -2;
+    }
+}
+// Whether the components the mod reads from entities are theirs: as big in the world's tables as the game's types say.
+void CheckSizes(uint64_t* ctx)
+{
+    struct Want { const char* name; int size; };
+    static constexpr Want kWant[] = {{"OwnerRelationship", 4}, {"DynamicUpgrade", 12}, {"DynamicGrowth", 16}, {"DestroyOnLoot", 104}, {"Inventory", 96},
+        {"InventorySetup", 84}, {"ItemState", 20}, {"BaseIdComponent", 48}, {"TriggerShape", 56}, {"InteractionOfferRuntime", 56}, {"PickupItem", 28},
+        {"RuntimePickupItem", 0}, {"PlayerInput", 0}, {"ServerConsumedPlayerInput", 0}, {"Actor", 0}, {"Upgrade", 8}, {"Growth", 40},
+        {"SceneLootNodeId", 4}, {"RandomLoot", 36}, {"RandomLootLock", 1}, {"RandomLootContainer", 12}, {"InteractionLock", 256}, {"DynamicInteractionLock", 2}};
+    Entities all;
+    if (!EntitiesOf(reinterpret_cast<void*>(ctx[0]), all)) return;
+    for (const Want& w : kWant) {
+        const uint16_t type = TypeIndex(ctx, Id((std::string("keen::ecs::") + w.name).c_str()));
+        int stride = -1, live = 0, shared = 0;
+        for (uint64_t slot = 0; slot < all.capacity && type != 0xffff; ++slot) {
+            if (!all.Used(slot) || !all.records[slot]) continue;
+            if (ecs::ComponentOf(all.records[slot], type)) ++live, stride = ecs::StrideOf(all.records[slot], type);
+            if (ecs::TemplatePart(all.records[slot], type)) ++shared;
+        }
+        Log("sizes: %-26s type %3u, %5d live of %3d bytes (its type: %3d), %5d in templates%s", w.name, type, live, stride, w.size, shared,
+            w.size && stride >= 0 && stride != w.size ? "  <-- NOT THE SAME" : "");
+    }
+}
+
+void LookAtPlants(uint64_t* ctx)
+{
+    CheckSizes(ctx);
+    static PlantRow rows[8192];
+    const int n = WalkPlants(ctx, rows, 8192);
+    std::map<std::string, int> seen;
+    int agree = 0, differ = 0, bare = 0;
+    for (int i = 0; i < n; ++i) {
+        const PlantRow& r = rows[i];
+        char plant[160] = "?", stage[160] = "-", what[260] = "nothing stands there", line[700];
+        TemplateName(ctx, r.plant, plant, sizeof(plant));
+        uint8_t guid[16];
+        Growth growth = Growth::Wild;
+        uint32_t verb = 0;
+        int offered = 0, table = -1;
+        if (r.stageEntity && TemplateGuid(ctx, r.stageEntity, guid)) {
+            TemplateName(ctx, r.stageEntity, stage, sizeof(stage));
+            growth = GrowthOf(ctx, r.stageEntity, guid, what, sizeof(what));
+            if (auto known = Gather(guid)) table = known->stage;
+            if (auto offer = Component(ctx, r.stageEntity, kInteractionRuntime)) {
+                verb = VerbOf(offer);
+                offered = Offered(offer);
+            }
+            const bool ripe = r.spawned >= r.last;
+            (growth == (ripe ? Growth::Ripe : Growth::Growing) && r.ownerOfStage == r.plant && (table < 0 || table == (ripe ? 2 : 1)) ? agree : differ)++;
+        } else ++bare;
+        snprintf(line, sizeof(line), "%s stage %d of %d..%d | %s | %s%s | prompt %08x%s | table %d", plant, r.spawned, r.first, r.last, stage,
+                 growth == Growth::Ripe ? "RIPE" : growth == Growth::Growing ? "GROWING" : "WILD", r.ownerOfStage == r.plant ? "" : " OWNER DIFFERS", verb, offered ? " offered" : "", table);
+        ++seen[line];
+    }
+    Log("plants: %d growing plants in the world, %d judged right by stage and table, %d not, %d with nothing standing", n, agree, differ, bare);
+    for (auto& [line, k] : seen) Log("plants: %3d x %s", k, line.c_str());
+}
+
+// "/loot salvage test crops <meters>": what the ripe rule says about every plant around, taking none (see LookAtCrops).
+std::atomic<int> g_lookAtCrops{0};
+void LookAtCrops(uint64_t* ctx)
+{
+    const int r = g_lookAtCrops.exchange(0);
+    auto pos = reinterpret_cast<int64_t*>(ctx[A.ctxPosition]);
+    if (!r || !pos) return;
+    const float x = pos[0] * 2.3283064e-10f, y = pos[1] * 2.3283064e-10f, z = pos[2] * 2.3283064e-10f;
+    static uint8_t entries[2048 * 16];
+    QueryList list{entries, 0, 2048, nullptr, 0};
+    if (!WalkOffers(ctx, list, x, y, z, static_cast<float>(r))) return Log("crops: the walk faulted");
+    LookAtPlants(ctx);
+    std::map<std::string, int> seen;
+    for (uint64_t i = 0; i < list.count && i < list.capacity; ++i) {
+        uint32_t target;
+        memcpy(&target, entries + i * 16, 4);
+        auto offer = Component(ctx, target, kInteractionRuntime);
+        uint8_t guid[16];
+        if (!target || !offer || !TemplateGuid(ctx, target, guid)) continue;
+        const uint32_t verb = VerbOf(offer);
+        char what[260], line[340];
+        const Growth growth = GrowthOf(ctx, target, guid, what, sizeof(what));
+        const bool gathers = offer[0x2d] && !offer[0x2e] && (verb == kHarvestVerb || verb == kPickVerb || verb == kCollectVerb || verb == kTearOutVerb);
+        const GatherTemplate* known = Gather(guid);
+        if (!gathers && !(known && known->stage) && growth == Growth::Wild) continue;
+        const bool take = gathers && growth != Growth::Growing && (verb != kTearOutVerb || DriedUp(guid)) && !AlreadyTaken(ctx, target);
+        snprintf(line, sizeof(line), "%s | %s | prompt %08x%s", take ? "TAKE" : "LEAVE", what, verb, offer[0x2d] && !offer[0x2e] ? "" : " (not offered)");
+        ++seen[line];
+    }
+    Log("crops: %llu offers within %d m, %zu kinds", static_cast<unsigned long long>(list.count), r, seen.size());
+    for (auto& [line, n] : seen) Log("crops: %3d x %s", n, line.c_str());
+}
+#endif
+
+// --- world chests ----------------------------------------------------------------------------
+//
+// A chest is empty until somebody opens it: the game rolls what is in it with the first accepted offer and marks it with a
+// RandomLootLock. So it is opened, given time to fill, and then what the player wants is taken out of it; the rest stays.
+// Any chest within the player's radius, as all other loot: the game opens whatever it is told to, however far away and
+// through walls. A trapped one too: that springs its trap (spikes, enemies, water, a door), as opening it by hand does.
+// What a locked one asks for the game takes out of the backpack as it opens (interaction_attempt; the lock's flags say
+// Consume), and it refuses when there is too little of it. A lockpick is spent that way, if the player has one. Keys, and the
+// essence a sarcophagus in the Hollow Halls asks for, are the player's own to spend.
+constexpr ULONGLONG kChestAgainMs = 60000;               // an opening the game did not accept is tried again after this
+constexpr ULONGLONG kChestTurnMs = 3000;                 // one player is done with a chest before the next one's turn
+
+struct Opening {
+    void* world;
+    uint32_t chest, offer, player;
+    ULONGLONG at, acceptedAt;
+    bool lockpick = false; // it takes one
+};
+Opening g_openings[256];
+std::mutex g_openingLock;
+
+void Remember(const Opening& opening)
+{
+    std::lock_guard<std::mutex> lock(g_openingLock);
+    Opening* slot = &g_openings[0];
+    for (Opening& o : g_openings) {
+        if (o.world == opening.world && o.chest == opening.chest) { slot = &o; break; }
+        if (o.at < slot->at) slot = &o;
+    }
+    *slot = opening;
+}
+
+// A container the scene put there, with loot the game makes: never one a player built, and not a corpse.
+bool WorldChest(uint64_t* ctx, uint32_t entity)
+{
+    const uint8_t* node = Component(ctx, entity, Id("keen::ecs::SceneLootNodeId"));
+    return node && *reinterpret_cast<const uint32_t*>(node + A.lootNode) && Component(ctx, entity, Id("keen::ecs::RandomLoot")) &&
+           Component(ctx, entity, Id("keen::ecs::Inventory")) && !Component(ctx, entity, Id("keen::ecs::DestroyOnLoot")) &&
+           !Component(ctx, entity, kActor);
+}
+
+// The lock itself stands in the chest's template; what has changed about it is the entity's (DynamicInteractionLock, the same
+// component number: looked up on the entity, InteractionLock gives that one).
+const uint8_t* LockOf(uint64_t* ctx, uint32_t entity)
+{
+    uint8_t* record = WorldRecord(ctx, entity);
+    return record ? ecs::TemplatePart(record, TypeIndex(ctx, Id("keen::ecs::InteractionLock"))) : nullptr;
+}
+
+// Shut: it asks for something else than a lockpick, or it only opens at some hour, with some buff, or after a switch or water
+// did their part. (Asked to open one of those too soon, the game plays its "locked" on the player.)
+enum class Lock { None, Lockpick, Shut };
+Lock LockKind(uint64_t* ctx, uint32_t entity, uint32_t& item, uint32_t& amount)
+{
+    item = amount = 0;
+    const uint8_t* lock = LockOf(ctx, entity);
+    if (!lock) return Lock::None;
+    if (lock[A.lockWater] || lock[A.lockToggle] || lock[A.lockBuff] || lock[A.lockDaytime]) return Lock::Shut;
+    item = *reinterpret_cast<const uint32_t*>(lock + A.lockItem);
+    amount = *reinterpret_cast<const uint16_t*>(lock + A.lockAmount);
+    if (!item) return Lock::None;
+    const uint8_t* now = Component(ctx, entity, Id("keen::ecs::DynamicInteractionLock"));
+    if (now && now[A.lockUsed]) return Lock::None;
+    char name[96];
+    return itemdb::DebugName(item, name, sizeof(name)) && filters::IsLockpick(name) ? Lock::Lockpick : Lock::Shut;
+}
+
+// This player's last lockpick may still be on its way out of the backpack, whose contents are known a few tenths of a second
+// late: the next locked chest waits, or two would be opened with one lockpick and the game would refuse the second aloud.
+constexpr ULONGLONG kLockpickTurnMs = 1500;
+bool LockpickInUse(uint32_t player, ULONGLONG now)
+{
+    std::lock_guard<std::mutex> lock(g_openingLock);
+    for (const Opening& o : g_openings)
+        if (o.lockpick && o.player == player && now - o.at < kLockpickTurnMs) return true;
+    return false;
+}
+
+// One step with a chest that offers to be opened. False: the game's event queue is full.
+bool LootChest(uint64_t* ctx, uint32_t chest, const uint8_t* offer, uint32_t player, const std::shared_ptr<const Judge>& judge)
+{
+    auto* world = reinterpret_cast<void*>(ctx[0]);
+    const uint32_t nextOffer = U32(offer + A.offerId), accepted = U32(offer + A.offerAccepted);
+    const uint32_t acceptedBy = U32(offer + A.offerAcceptedBy);
+    const bool filled = Component(ctx, chest, Id("keen::ecs::RandomLootLock")) != nullptr;
+    Stacks stacks;
+    ReadStacks(ctx, chest, stacks);
+    const uint16_t stateType = TypeIndex(ctx, Id("keen::ecs::ItemState"));
+    auto takes = [&](int k) { return stacks.id[k] && judge->Takes(stacks.id[k], PieceOf(world, stateType, stacks.id[k], stacks.piece[k])); };
+    const ULONGLONG now = GetTickCount64();
+    Opening mine{};
+    {
+        std::lock_guard<std::mutex> lock(g_openingLock);
+        for (Opening& o : g_openings) {
+            if (o.world != world || o.chest != chest || (!o.acceptedAt && now - o.at >= kChestAgainMs)) continue;
+            if (!o.acceptedAt && accepted == o.offer && acceptedBy == o.player) o.acceptedAt = now;
+            if (!o.acceptedAt || accepted == o.offer) mine = o;
+            else o = {}; // opened by hand since
+        }
+    }
+    // Opened by hand: whatever kept it shut for auto loot is dealt with, so it goes on from there for whoever opened it. (The
+    // game only gives them what is in it.) For anybody else it stays theirs.
+    if (accepted && !mine.chest) {
+        if (acceptedBy != player) return LogLoot(ctx, "chest left, opened by hand:", chest, 0), true;
+        LogLoot(ctx, "chest opened by hand:", chest, 0);
+        mine = {world, chest, accepted, player, now, now};
+        Remember(mine);
+    }
+    if (filled || stacks.filled) { // opened before: what is in it is known
+        bool wanted = false;
+        for (int k = 0; k < kStacks && !wanted; ++k) wanted = takes(k);
+        NoteLeft(ctx, *judge, chest, stacks.id, kStacks);
+        if (!wanted) {
+            if (stacks.filled) LogLoot(ctx, "chest left, not wanted or at the limit:", chest, 0);
+            return true;
+        }
+    }
+    if (mine.acceptedAt && mine.player != player && now - mine.at < kChestTurnMs) return true;
+    const uint32_t bags = judge->bag ? judge->bag->sum : 0;
+    uint16_t tries = 0;
+    if (!mine.chest || (mine.acceptedAt && mine.player != player)) {
+        uint32_t item = 0, amount = 0;
+        const Lock kind = filled ? Lock::None : LockKind(ctx, chest, item, amount);
+        if (kind == Lock::Shut) return LogLoot(ctx, "chest left, locked:", chest, 0), true;
+        if (kind == Lock::Lockpick) {
+            if (!judge->InBag(item, amount)) return LogLoot(ctx, "chest left, no lockpick for it:", chest, 0), true;
+            if (LockpickInUse(player, now)) return true;
+        }
+        if (!Due(chest, stacks.sum, bags)) return true;
+        LogLoot(ctx, kind == Lock::Lockpick ? "chest open with a lockpick" : "chest open", chest, 0);
+        if (!NewEvent(ctx, kAcceptOfferedInteractionEvent, A.accept, player, chest, nextOffer)) return false;
+        Remember({world, chest, nextOffer, player, now, 0, kind == Lock::Lockpick});
+        return true;
+    }
+    if (!mine.acceptedAt || mine.player != player || now - mine.acceptedAt < kSearchSettleMs || !stacks.filled) return true;
+    if (!Due(chest, stacks.sum, bags, &tries)) return true;
+    TakeOnlyWanted(world, chest, judge, stateType);
+    if (judge->rules->salvage.on)
+        for (int k = 0; k < kStacks; ++k)
+            if (takes(k)) salvage::Taking(ctx, judge->account, stacks.id[k], stacks.piece[k]);
+    LogLoot(ctx, tries >= kMaxTries ? "chest, last try on" : "chest loot", chest, tries);
+    return LootEvent(ctx, player, chest, mine.offer, false); // (what is in it goes to whoever the game let open it)
+}
+
+#ifdef AL_DEV
+// "/loot salvage test chests": every world chest in the world this process runs, and what would be done with it. Opens none.
+std::atomic<bool> g_lookAtChests{false};
+int WalkChests(uint64_t* ctx, uint32_t* out, int max)
+{
+    __try {
+        Entities all;
+        if (!EntitiesOf(reinterpret_cast<void*>(ctx[0]), all)) return -1;
+        const uint16_t node = TypeIndex(ctx, Id("keen::ecs::SceneLootNodeId"));
+        int n = 0;
+        for (uint64_t slot = 0; slot < all.capacity && n < max; ++slot)
+            if (all.Used(slot) && all.records[slot] && ecs::ComponentOf(all.records[slot], node)) out[n++] = all.ids[slot];
+        return n;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        return -2;
+    }
+}
+// "/loot salvage test reach": how far out the host has things to loot, and what one search costs at each radius. Takes nothing.
+std::atomic<bool> g_lookAtReach{false};
+void LookAtReach(uint64_t* ctx)
+{
+    auto pos = reinterpret_cast<int64_t*>(ctx[A.ctxPosition]);
+    if (!pos || !g_lookAtReach.exchange(false)) return;
+    const float x = pos[0] * 2.3283064e-10f, y = pos[1] * 2.3283064e-10f, z = pos[2] * 2.3283064e-10f;
+    static uint8_t entries[16384 * 16];
+    LARGE_INTEGER from, to, frequency;
+    QueryPerformanceFrequency(&frequency);
+    auto us = [&] { return (to.QuadPart - from.QuadPart) * 1e6 / frequency.QuadPart; };
+    for (const float r : {5.f, 10.f, 20.f, 30.f, 50.f, 75.f, 100.f, 150.f, 200.f, 300.f, 500.f, 2000.f}) {
+        alignas(16) float box[8] = {x - r, y - r, z - r, 0, x + r, y + r, z + r, 0};
+        std::string line;
+        uint64_t offers = 0;
+        for (const auto& [what, type] : {std::pair{"loose", uint32_t(A.pickupType)}, std::pair{"corpses", g_queryA}, std::pair{"offers", kInteractionRuntime}}) {
+            QueryList list{entries, 0, 16384, nullptr, 0};
+            QueryPerformanceCounter(&from);
+            g_spatialQuery(reinterpret_cast<void*>(ctx[0]), &list, reinterpret_cast<void*>(ctx[A.ctxIndex]), box, type, 0);
+            QueryPerformanceCounter(&to);
+            offers = list.count;
+            float most = 0;
+            uint64_t within = 0;
+            for (uint64_t i = 0; i < std::min<uint64_t>(list.count, 16384); ++i) {
+                float d2;
+                memcpy(&d2, entries + i * 16 + 4, 4);
+                most = std::max(most, d2), within += d2 <= r * r;
+            }
+            char part[128];
+            snprintf(part, sizeof(part), "%s %llu (%llu within, farthest %.0f m) in %.0f us, ", what, static_cast<unsigned long long>(list.count), static_cast<unsigned long long>(within), sqrtf(most), us());
+            line += part;
+        }
+        std::vector<uint32_t> found; // by the search for offers, which was the last one
+        for (uint64_t i = 0; i < 16384; ++i) {
+            uint32_t e;
+            memcpy(&e, entries + i * 16, 4);
+            if (i < offers) found.push_back(e);
+        }
+        std::sort(found.begin(), found.end());
+        QueryList list{entries, 0, 16384, nullptr, 0};
+        QueryPerformanceCounter(&from);
+        const bool ok = WalkOffers(ctx, list, x, y, z, r);
+        QueryPerformanceCounter(&to);
+        int missed = 0;
+        for (uint64_t i = 0; i < list.count; ++i) {
+            uint32_t e;
+            memcpy(&e, entries + i * 16, 4);
+            if (std::binary_search(found.begin(), found.end(), e)) continue;
+            char name[160] = "?";
+            TemplateName(ctx, e, name, sizeof(name));
+            if (++missed <= 12) Log("reach: e%u %s is not in the search", e, name);
+        }
+        float far2 = 0;
+        for (uint64_t i = 0; i < list.count; ++i) {
+            float d2;
+            memcpy(&d2, entries + i * 16 + 4, 4);
+            far2 = std::max(far2, d2);
+        }
+        Log("reach %4.0f m: %swalk %llu in %.0f us%s, farthest %.0f m, %d of them not in the search", r, line.c_str(), static_cast<unsigned long long>(list.count), us(), ok ? "" : " (faulted)", sqrtf(far2), missed);
+    }
+}
+
+void LookAtChests(uint64_t* ctx)
+{
+    if (!g_lookAtChests.exchange(false)) return;
+    CheckSizes(ctx);
+    static uint32_t found[8192];
+    const int n = WalkChests(ctx, found, 8192);
+    auto me = reinterpret_cast<const int64_t*>(ctx[A.ctxPosition]);
+    std::map<std::string, int> seen;
+    int chests = 0;
+    for (int i = 0; i < n; ++i) {
+        const uint32_t e = found[i];
+        char name[160] = "?", line[700];
+        TemplateName(ctx, e, name, sizeof(name));
+        auto offer = Component(ctx, e, kInteractionRuntime);
+        const bool chest = WorldChest(ctx, e);
+        chests += chest;
+        const uint8_t* record = WorldRecord(ctx, e);
+        auto has = [&](const char* type) {
+            const uint16_t t = TypeIndex(ctx, Id((std::string("keen::ecs::") + type).c_str()));
+            return std::string(ecs::ComponentOf(const_cast<uint8_t*>(record), t) ? "e" : "") + (ecs::TemplatePart(const_cast<uint8_t*>(record), t) ? "t" : "");
+        };
+        const uint8_t* lock = LockOf(ctx, e);
+        const uint8_t* used = Component(ctx, e, Id("keen::ecs::DynamicInteractionLock"));
+        Stacks stacks;
+        ReadStacks(ctx, e, stacks);
+        float distance = -1;
+        const uint8_t* t = Component(ctx, e, kStaticTransform);
+        if (!t) t = Component(ctx, e, kCurrentTransform);
+        if (t && me) {
+            auto p = reinterpret_cast<const int64_t*>(t);
+            const float dx = (p[0] - me[0]) * 2.3283064e-10f, dy = (p[1] - me[1]) * 2.3283064e-10f, dz = (p[2] - me[2]) * 2.3283064e-10f;
+            distance = sqrtf(dx * dx + dy * dy + dz * dz);
+        }
+        const uint32_t accepted = offer ? U32(offer + A.offerAccepted) : 0, next = offer ? U32(offer + A.offerId) : 0;
+        const bool filled = Component(ctx, e, Id("keen::ecs::RandomLootLock")) != nullptr;
+        uint32_t item = 0, amount = 0;
+        const Lock kind = LockKind(ctx, e, item, amount);
+        const char* what = !chest ? "not a chest" : !offer || !Offered(offer) ? "not offered" : accepted ? "opened by hand" : filled ? "opened earlier" :
+                           kind == Lock::Shut ? "LOCKED" : kind == Lock::Lockpick ? "LOCKPICK" : "OPEN IT";
+        snprintf(line, sizeof(line), "%-14s | %s | loot %s lock %s used %s inv %s destroy %s | item %08x flags %d%d%d%d used %d | next %u accepted %u stacks %d", what, name,
+                 has("RandomLoot").c_str(), has("InteractionLock").c_str(), has("DynamicInteractionLock").c_str(), has("Inventory").c_str(), has("DestroyOnLoot").c_str(),
+                 lock ? *reinterpret_cast<const uint32_t*>(lock + A.lockItem) : 0, lock ? lock[A.lockWater] : 0, lock ? lock[A.lockToggle] : 0, lock ? lock[A.lockBuff] : 0,
+                 lock ? lock[A.lockDaytime] : 0, used ? used[A.lockUsed] : -1, next, accepted, stacks.filled);
+        if (distance >= 0 && chest) {
+            auto p = reinterpret_cast<const int64_t*>(t);
+            Log("chests: %.1f m at %.1f %.1f %.1f: e%u %s", distance, p[0] * 2.3283064e-10f, p[1] * 2.3283064e-10f, p[2] * 2.3283064e-10f, e, line);
+        }
+        if (chest) ++seen[line];
+    }
+    Log("chests: %d things with a loot node, %d chests, %zu kinds", n, chests, seen.size());
+    for (auto& [line, k] : seen) Log("chests: %3d x %s", k, line.c_str());
+}
+#endif
+
+// What gives something when used: plants to gather, chests to open.
+void LootInteractions(uint64_t* ctx, const std::shared_ptr<const Judge>& judged) {
+    const Judge& judge = *judged;
+    const bool harvest = judge.how.on[filters::kHarvestables];
+    const bool chests = judge.how.on[filters::kChests] && A.chests && (!judge.rules || filters::WantsAnything(*judge.rules)); // none opened for nothing
+    if ((!harvest && !chests) || g_harvestFaulted.load()) return;
+    auto world = reinterpret_cast<void*>(ctx[0]);
+    auto pos = reinterpret_cast<int64_t*>(ctx[A.ctxPosition]);
+    auto writer = reinterpret_cast<uint8_t*>(ctx[A.ctxWriter]);
+    if (!world || !pos || !writer) return;
+    uint32_t player=0; g_entityIdOf(world,&player);
+    if (!player || player>=1024) return;
+    // Two steps, as pressing E: accept the offer (the game then stores the accepted id
+    // and opens the next one), and loot with the id the game accepted. Both in one tick,
+    // the loot carried an id not yet accepted and was rejected. Accepted offers are checked every
+    // tick, so the loot follows on the tick after the game accepts.
+    Accepted waiting[64];
+    for(int n=AcceptedFor(player,waiting,64),k=0;k<n;++k){
+        uint32_t target=waiting[k].target;
+        auto offer=Component(ctx,target,kInteractionRuntime);
+        if(!offer || U32(offer+A.offerAccepted)!=waiting[k].offer)continue;
+        if(AlreadyTaken(ctx,target)){ForgetAccepted(target);continue;}
+        if(BreaksOpen(ctx,target)){
+            // As the player's own Harvest of it does (interaction_toggle_new 2ab2d0 answers it, once per event).
+            if(!NewEvent(ctx,kToggleInteractionEvent,A.toggle,player,target,waiting[k].offer))return;
+            LogLoot(ctx,"break open",target,0);
+            uint8_t nest[16];
+            if(TemplateGuid(ctx,target,nest))RememberBroken(player,Gather(nest),PlaceOf(ctx,target));
+            ForgetAccepted(target);
+            continue;
+        }
+        if(!LootEvent(ctx,player,target,waiting[k].offer,false))return;
+        LogLoot(ctx,"harvest",target,0);
+        ForgetAccepted(target);
+    }
+    if(InAction(ctx,player))return; // held until the action (a swing) ends
+    // One scan for new offers per player per 250ms, including across the host's prediction passes.
+    static thread_local ULONGLONG next[1024]{};
+    auto now=GetTickCount64(); if(now<next[player])return; next[player]=now+250;
+    float x=pos[0]*2.3283064e-10f,y=pos[1]*2.3283064e-10f,z=pos[2]*2.3283064e-10f;
+    const float r=judge.how.Meters();
+    alignas(16) float box[8]={x-r,y-r,z-r,0,x+r,y+r,z+r,0};
+    static thread_local uint8_t entries[2048*16];
+    QueryList list{entries,0,2048,nullptr,0};
+    g_spatialQuery(world,&list,reinterpret_cast<void*>(ctx[A.ctxIndex]),box,kInteractionRuntime,0);
+    if(!BackupWalk(ctx,list,x,y,z,r,now)){
+        g_harvestFaulted=true;
+        Log("arealoot: harvest scan faulted, harvestables and chests switched off");
+        return;
+    }
+    unsigned sent=0;
+    for(uint64_t i=0;i<list.count && i<list.capacity && sent<16;++i){
+        auto row=entries+i*16;
+        uint32_t target;float distanceSquared;memcpy(&target,row,4);memcpy(&distanceSquared,row+4,4);
+        if(!target || target==player)continue;
+        auto offer=Component(ctx,target,kInteractionRuntime);
+        if(!(distanceSquared<=r*r) || !offer || !Offered(offer) || InBaseLeftAlone(ctx,judge,target))continue;
+        if(chests && WorldChest(ctx,target)){
+            if(!LootChest(ctx,target,offer,player,judged))return;
+            continue;
+        }
+        if(!harvest)continue;
+        const uint32_t verb=VerbOf(offer);
+        // From here on only harvestables: no other container is ever opened.
+        if(verb!=kHarvestVerb && verb!=kPickVerb && verb!=kCollectVerb && verb!=kTearOutVerb){
+            NoteVerb(verb,target,sqrtf(distanceSquared));
+            uint8_t other[16];
+            if(TemplateGuid(ctx,target,other)){
+                char what[96];
+                snprintf(what,sizeof(what),"offers verb %08x, not gathered",verb);
+                NoteTemplate(other,target,sqrtf(distanceSquared),what);
+            }
+            continue;
+        }
+        uint8_t guid[16];
+        if(!TemplateGuid(ctx,target,guid))continue;
+        // Seedlings and young plants offer Harvest too, and it pulls them up: only a plant at its last stage is
+        // taken. Anything that isn't a stage of a plant grows wild, or is a planted tree's fruit (which refills).
+        char what[260];
+        const Growth growth=GrowthOf(ctx,target,guid,what,sizeof(what));
+        if(growth!=Growth::Growing && verb==kTearOutVerb && !DriedUp(guid)){
+            NoteTemplate(guid,target,sqrtf(distanceSquared),"offers Tear out but is no dried-up plant: left alone");
+            continue;
+        }
+        NoteTemplate(guid,target,sqrtf(distanceSquared),what,static_cast<uint8_t>(growth));
+        if(growth==Growth::Growing)continue;
+        // A mushroom is a loose item with a Pick prompt: the item itself, not a yield.
+        const uint32_t loose=LooseItem(ctx,target);
+        if(!(loose?judge.Takes(loose,LoosePiece(ctx,target,loose)):YieldWanted(guid,judge)) || AlreadyTaken(ctx,target))continue;
+        if(AcceptedByUs(target) || !Due(target,0,judge.bag?judge.bag->sum:0))continue;
+        const uint32_t offerId=U32(offer+A.offerId);
+        // Accepted by the player: the loot is only handed over to whoever accepted (the offer remembers who).
+        if(!NewEvent(ctx,kAcceptOfferedInteractionEvent,A.accept,player,target,offerId))return;
+        RememberAccepted(target,offerId,player);
+        ++sent;
+    }
+}
+
+// --- per player: who switched auto loot off for themselves -----------------------------------
+//
+// The host's player slots (its chat receiver gets the object they are in): connection handle first (the chat line's), the
+// player's character entity, the account (the chat line's sender id).
+constexpr int kPlayerSlotCount = 16;
+
+using ChatReceiveFn = void (*)(void* server);
+ChatReceiveFn g_originalReceive = nullptr;
+std::atomic<uint8_t*> g_server{nullptr};
+
+void TellNews(uint8_t* server);
+
+void ChatReceiveHook(void* server)
+{
+    {
+        greeneye::Lease lease; // an older generation only calls on
+        if (lease)
+            g_server = static_cast<uint8_t*>(server);
+    }
+    g_originalReceive(server);
+    greeneye::Lease lease;
+    if (lease && (salvage::AnyDone() || g_anyLeft.load()))
+        TellNews(static_cast<uint8_t*>(server));
+}
+
+bool SlotOf(const uint8_t* server, int i, uint32_t& handle, uint64_t& account)
+{
+    __try {
+        const uint8_t* slot = server + A.slots + i * A.playerSlotSize;
+        handle = *reinterpret_cast<const uint32_t*>(slot);
+        account = *reinterpret_cast<const uint64_t*>(slot + A.playerSlotAccount);
+        return handle && account;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        return false;
+    }
+}
+
+// What was salvaged and what was left for the players who joined, each to their own game. (This game's own player:
+// LocalSalvaged, LocalLeft.)
+void TellNews(uint8_t* server)
+{
+    uint64_t local = 0;
+    if (chat::InGame() && !LocalPlayer(local)) return;
+    for (int i = 0; i < kPlayerSlotCount; ++i) {
+        uint32_t handle;
+        uint64_t account;
+        if (!SlotOf(server, i, handle, account) || account == local) continue;
+        salvage::Done pieces[8];
+        for (int n; (n = salvage::TakeDone(account, pieces, 8)) > 0;) {
+            const std::string line = salvage::DoneLine(pieces, n);
+            if (!chat::Tell(server, handle, account, line.c_str(), line.size()))
+                Log("salvage: account %llX could not be told", static_cast<unsigned long long>(account));
+        }
+        left::Left stays[8];
+        for (int n; g_anyLeft.load() && (n = TakeLeft(account, stays, 8)) > 0;) {
+            const std::string line = left::Line(stays, n);
+            chat::Tell(server, handle, account, line.c_str(), line.size());
+        }
+    }
+}
+
+uint64_t AccountOfEntity(uint32_t entity)
+{
+    uint8_t* server = g_server.load();
+    if (!server || !entity)
+        return 0;
+    __try {
+        for (int i = 0; i < kPlayerSlotCount; ++i) {
+            uint8_t* slot = server + A.slots + i * A.playerSlotSize;
+            if (*reinterpret_cast<uint32_t*>(slot) && *reinterpret_cast<uint32_t*>(slot + A.playerSlotEntity) == entity)
+                return *reinterpret_cast<uint64_t*>(slot + A.playerSlotAccount);
+        }
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+    }
+    return 0;
+}
+
+// The game's own record of a player, by entity id: the id, the account at +8, and what they may do on this server
+// (keen::PlayerPermissions). Since the 2026-12-01 patch its loot system asks that table itself.
+bool PlayerRecord(uint64_t* ctx, uint32_t player, uint64_t& account, uint8_t& may)
+{
+    __try {
+        auto* table = A.permissions ? reinterpret_cast<const uint8_t*>(ctx[A.ctxPlayers]) : nullptr;
+        if (!table || !player || player >= 1024) return false;
+        const uint8_t* record = table + (player - 1) * A.playerSize;
+        if (*reinterpret_cast<const uint32_t*>(record) != player) return false;
+        account = *reinterpret_cast<const uint64_t*>(record + 8);
+        may = record[A.playerMay];
+        return true;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        return false;
+    }
+}
+
+std::mutex g_optOutLock;
+std::vector<uint64_t> g_optedOut; // accounts that switched auto loot off for themselves
+
+bool OptedOut(uint64_t account)
+{
+    if (!account)
+        return false;
+    std::lock_guard<std::mutex> lock(g_optOutLock);
+    for (uint64_t a : g_optedOut)
+        if (a == account)
+            return true;
+    return false;
+}
+
+// Players with a game screen open (a station, a chest, the inventory, a menu): their game asks for
+// a pause, and nothing is looted for them until it ends. Taking something for them there accepts
+// its interaction in place of the station's, which ended the station's and left the game on an
+// empty screen without its HUD. A pause lasts kPauseMs unless the game renews it, so a lost "off"
+// cannot leave a player without auto loot.
+constexpr ULONGLONG kPauseMs = 60000;
+struct Pause {
+    uint64_t account;
+    ULONGLONG until;
+};
+Pause g_pauses[64];
+std::mutex g_pauseLock;
+
+bool Paused(uint64_t account)
+{
+    if (!account)
+        return false;
+    std::lock_guard<std::mutex> lock(g_pauseLock);
+    const ULONGLONG now = GetTickCount64();
+    for (const Pause& p : g_pauses)
+        if (p.account == account)
+            return now < p.until;
+    return false;
+}
+
+void SetPaused(uint64_t account, bool on)
+{
+    if (!account)
+        return;
+    static uint64_t logged[64];
+    bool first = false;
+    {
+        std::lock_guard<std::mutex> lock(g_pauseLock);
+        const ULONGLONG now = GetTickCount64();
+        Pause* slot = nullptr;
+        for (Pause& p : g_pauses)
+            if (p.account == account) {
+                slot = &p;
+                break;
+            }
+        for (Pause& p : g_pauses)
+            if (!slot && (!p.account || now >= p.until))
+                slot = &p;
+        if (slot)
+            *slot = {account, on ? now + kPauseMs : 0};
+        for (uint64_t& a : logged) {
+            if (a == account)
+                break;
+            if (!a) {
+                a = account;
+                first = true;
+                break;
+            }
+        }
+    }
+    if (first)
+        Log("arealoot: account %llX pauses auto loot while a game screen is open", static_cast<unsigned long long>(account));
+}
+
+// First sighting of each player in the system, for the log (checks the slot layout).
+void NoteEntity(uint32_t entity, uint64_t account)
+{
+    static uint32_t seen[32];
+    static int count = 0;
+    for (int i = 0; i < count; ++i)
+        if (seen[i] == entity)
+            return;
+    if (count < 32)
+        seen[count++] = entity;
+    Log("arealoot: player entity %u is account %llX%s", entity, static_cast<unsigned long long>(account),
+        account ? "" : " (not in the server's slots yet)");
+}
+
+std::atomic<uint64_t> g_permTable{0}; // what PlayerRecord reads
+std::atomic<uint64_t> g_tables[2];     // both worlds' tables (hosted: server and client prediction)
+
+// When this process last ran the system in a world it runs itself: that world holds the whole
+// map (tens of thousands of entities); a joined client runs the system too, over a few dozen.
+std::atomic<ULONGLONG> g_lastRun{0};
+constexpr uint32_t kHostedWorldEntities = 1000;
+
+bool HostedWorld(uint64_t* ctx)
+{
+    __try {
+        Entities all;
+        return EntitiesOf(reinterpret_cast<void*>(ctx[0]), all) && all.count >= kHostedWorldEntities;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        return false;
+    }
+}
+
+bool g_extrasFaulted = false; // a fault in the extra looting: none of it runs again this session
+
+// The looting the game's system doesn't do. A fault switches all of it off for the session: the game's own pickup goes
+// on. (Until 2026-12-02 only corpses and harvestables went off, so a fault in the interaction or stuck-pickup pass
+// repeated every tick: 38 a second on 12-01.)
+void Extras(uint64_t* ctx, const std::shared_ptr<const Judge>* judge)
+{
+    __try {
+        LootInteractions(ctx, *judge);
+        if ((*judge)->how.on[filters::kCorpses]) LootCorpses(ctx, *judge);
+        TakeStuckPickups(ctx, **judge, (*judge)->how.on[filters::kLoose]);
+    } __except (FaultWhere(GetExceptionInformation())) {
+        g_extrasFaulted = true;
+        Log("arealoot: extended looting faulted (0x%08X%s), switched off for this session", GetExceptionCode(), g_faultWhere);
+    }
+}
+
+float* g_values = nullptr;   // our constants, within +-2 GiB of the game code
+
+// How far the game's own system reaches from now on; 0: as in the game.
+void SetReach(float radius)
+{
+    g_values[kBox] = std::max(radius, g_sites[kBox].vanilla);
+    g_values[kRadius] = radius > 0 ? radius : g_sites[kRadius].vanilla;
+    g_values[kRadiusSpecial] = radius > 0 ? radius : g_sites[kRadiusSpecial].vanilla;
+}
+
+// The game's own system for one player, with that player's reach. The reach is one set of numbers for everybody, so
+// only one player's pass is in there at a time (a world hosted in the game runs the system for the server and for the
+// prediction of its own player). It waits for the other one for kTurnMs at most, then runs with the numbers there are.
+std::atomic<DWORD> g_turn{0};
+constexpr ULONGLONG kTurnMs = 20;
+
+void RunGame(uint64_t* ctx, char collecting, float radius)
+{
+    if (!g_values) {
+        g_originalSystem(ctx, collecting);
+        return;
+    }
+    const DWORD me = GetCurrentThreadId();
+    DWORD holder = 0;
+    bool mine = g_turn.compare_exchange_strong(holder, me);
+    if (!mine && holder != me) {
+#ifdef AL_DEV
+        static std::atomic<uint32_t> met{0};
+        if (++met == 1 || met % 1000 == 0) Log("arealoot: two players' passes at once, %u times", met.load());
+#endif
+        const ULONGLONG until = GetTickCount64() + kTurnMs;
+        do {
+            SwitchToThread();
+            holder = 0;
+            mine = g_turn.compare_exchange_strong(holder, me);
+        } while (!mine && GetTickCount64() < until);
+        static std::atomic<bool> said{false};
+        if (!mine && !said.exchange(true)) Log("arealoot: a player's pass did not get its turn; it used another player's radius once");
+    }
+    if (mine) SetReach(radius);
+    g_originalSystem(ctx, collecting);
+    if (mine) g_turn = 0;
+}
+
+#ifdef AL_DEV
+struct Cost { // how long the passes take, in the log every 10 s
+    std::atomic<uint64_t> n{0}, total{0}, most{0};
+    ULONGLONG at = 0;
+} g_cost;
+struct CostOf {
+    LARGE_INTEGER from;
+    CostOf() { QueryPerformanceCounter(&from); }
+    ~CostOf()
+    {
+        LARGE_INTEGER to, frequency;
+        QueryPerformanceCounter(&to), QueryPerformanceFrequency(&frequency);
+        const uint64_t us = (to.QuadPart - from.QuadPart) * 1000000 / frequency.QuadPart;
+        ++g_cost.n, g_cost.total += us;
+        if (us > g_cost.most) g_cost.most = us;
+        const ULONGLONG now = GetTickCount64();
+        if (now - g_cost.at < 10000) return;
+        g_cost.at = now;
+        const uint64_t n = g_cost.n.exchange(0), total = g_cost.total.exchange(0), most = g_cost.most.exchange(0);
+        Log("cost: %llu passes, %.1f us each, %llu us at most", static_cast<unsigned long long>(n), double(total) / n, static_cast<unsigned long long>(most));
+    }
+};
+#endif
+
+void SystemBody(uint64_t* ctx, char collecting)
+{
+#ifdef AL_DEV
+    CostOf cost;
+#endif
+    const bool hosted = HostedWorld(ctx);
+    if (hosted)
+        g_lastRun = GetTickCount64();
+    // On somebody else's server this game only predicts what the server will do, and the server alone knows the player's
+    // list, the limits and whether it runs Auto Loot at all: the game's own prediction, nothing of ours.
+    if (!hosted && GetTickCount64() - g_lastRun.load() >= 2000) {
+        RunGame(ctx, collecting, 0);
+        return;
+    }
+    const uint64_t players = A.permissions ? ctx[A.ctxPlayers] : 0;
+    g_permTable = players;
+    if (g_tables[0].load() != players && g_tables[1].load() != players)
+        (g_tables[0].load() ? g_tables[1] : g_tables[0]) = players;
+    if (!g_on) {
+        RunGame(ctx, collecting, 0);
+        return;
+    }
+    if (hosted) stock::Step(ctx);
+#ifdef AL_DEV
+    if (hosted && g_lookAtCrops.load()) LookAtCrops(ctx);
+    if (hosted) LookAtChests(ctx), LookAtReach(ctx);
+#endif
+    lists::Watch();
+    uint32_t player = 0;
+    g_entityIdOf(reinterpret_cast<void*>(ctx[0]), &player);
+    uint64_t account = 0;
+    uint8_t may = 0xff;
+    const uint64_t joined = AccountOfEntity(player); // as the host's slots have it
+    if (!PlayerRecord(ctx, player, account, may) || (joined && joined != account)) {
+        static std::atomic<bool> said{false};
+        if (account && !said.exchange(true)) Log("arealoot: the game's record of player entity %u is not the slots' player; the slots count", player);
+        account = joined, may = 0xff;
+    }
+    NoteEntity(player, account);
+    if (hosted && stock::Asked(account)) stock::BagOf(ctx, player, account);
+    // The game's own rule since the 2026-12-01 patch: a player who may not edit the world (a visitor) loots nothing.
+    const auto rules = lists::Of(account);
+    const filters::Looting how = filters::With(rules->choices, lists::Usual());
+    const bool wants = !OptedOut(account) && !Paused(account) && (!A.permissions || (may & A.playerMayEdit)) &&
+                       !(hosted && stock::Counting(reinterpret_cast<const void*>(ctx[0]))) && (how.on[filters::kBases] || !InBase(ctx));
+    if (hosted) salvage::Tick(ctx, player, account, wants, rules->salvage);
+    if (!wants || !(how.on[filters::kLoose] || how.on[filters::kCorpses] || how.on[filters::kHarvestables] || how.on[filters::kChests])) {
+        RunGame(ctx, collecting, 0);
+        return;
+    }
+    const auto judge = lists::JudgeFor(ctx, account, player);
+    if (judge->how.on[filters::kLoose]) {
+        LogPickupsGuarded(ctx, judge->how.Meters());
+        const Pass pass{ctx, judge.get(), collecting != 0};
+        t_pass = &pass;
+        RunGame(ctx, 1, judge->how.Meters());
+        t_pass = nullptr;
+    } else {
+        RunGame(ctx, collecting, 0);
+    }
+    if (!g_extrasFaulted && A.act) Extras(ctx, &judge);
+}
+
+void SystemHook(uint64_t* ctx, char collecting)
+{
+    greeneye::Lease lease; // while it runs Auto Loot's code; an older generation calls on
+    if (!lease) {
+        g_originalSystem(ctx, collecting);
+        return;
+    }
+    SystemBody(ctx, collecting);
+}
+
+uint8_t* g_collectCall = nullptr;
+uint8_t g_collectOriginal[5];
+uint8_t* g_pullJump = nullptr;
+uint8_t g_pullOriginal[6];
+bool g_ready = false;
+
+// What the first Auto Loot of this process found and allocated, kept by the Greeneye Loader over
+// a hot reload: a reloaded Auto Loot must not take the values it patched in for the game's own.
+struct Kept {
+    bool valid;
+    float* values;
+    uint8_t* collectCall;
+    uint8_t collectOriginal[5];
+    int32_t original[kSiteCount];
+    uint8_t pullOriginal[6];
+};
+Kept* g_kept = nullptr;
+
+float* AllocNear(uint8_t* target)
+{
+    SYSTEM_INFO si;
+    GetSystemInfo(&si);
+    uintptr_t step = si.dwAllocationGranularity;
+    uintptr_t center = reinterpret_cast<uintptr_t>(target) & ~(step - 1);
+    for (uintptr_t d = step; d < 0x70000000; d += step) {
+        for (uintptr_t a : {center - d, center + d}) {
+            if (void* p = VirtualAlloc(reinterpret_cast<void*>(a), step, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE))
+                return static_cast<float*>(p);
+        }
+    }
+    return nullptr;
+}
+
+bool Write(uint8_t* at, const void* bytes, size_t n)
+{
+    DWORD old;
+    if (!VirtualProtect(at, n, PAGE_EXECUTE_READWRITE, &old))
+        return false;
+    memcpy(at, bytes, n);
+    VirtualProtect(at, n, old, &old);
+    FlushInstructionCache(GetCurrentProcess(), at, n);
+    return true;
+}
+
+} // namespace
+
+bool Init()
+{
+    if (!A.reach) {
+        Log("arealoot: the game's loot system changed in this game version (see the lines above): nothing of it is touched");
+        return false;
+    }
+    const bool kept = g_kept && g_kept->valid; // reloaded: the game's own bytes, not the ones we patched in
+    const al_layout::Load* loads[kSiteCount] = {&A.box, &A.radius, &A.radiusSpecial};
+    for (int i = 0; i < kSiteCount; ++i) {
+        const al_layout::Load& l = *loads[i];
+        g_sites[i] = {l.at, l.length, kept ? g_kept->original[i] : l.disp, l.vanilla};
+    }
+    g_pullJump = A.pullJump;
+    memcpy(g_pullOriginal, kept ? g_kept->pullOriginal : g_pullJump, 6);
+    if (g_pullOriginal[0] != 0x0F || g_pullOriginal[1] != 0x86) {
+        Log("arealoot: the pull branch does not match");
+        return false;
+    }
+    g_collectCall = A.collectCall;
+    memcpy(g_collectOriginal, kept ? g_kept->collectOriginal : g_collectCall, 5);
+    g_entityIdOf = reinterpret_cast<EntityIdOfFn>(A.entityIdOf);
+    g_spatialQuery = reinterpret_cast<SpatialQueryFn>(A.query);
+    g_allocEvent = reinterpret_cast<AllocEventFn>(A.allocEvent);
+    g_knowledgeOps = reinterpret_cast<KnowledgeOpsFn>(A.knowledgeOps);
+    if (A.world)
+        g_originalSystem = static_cast<SystemFn>(InstallHook(A.system, reinterpret_cast<void*>(&SystemHook), 12));
+    if (!g_originalSystem)
+        Log("arealoot: only the game's own pickup, with one radius for everyone: the rest is new to the mod in this game version");
+    else if (!A.act)
+        Log("arealoot: corpses, chests and plants stay off: using them changed in this game version");
+    if (g_originalSystem) {
+        if (A.loose)
+            g_systemQuery = reinterpret_cast<SpatialQueryFn>(RedirectCall(A.queryCall, reinterpret_cast<void*>(&SystemQueryHook)));
+        if (A.corpse)
+            g_inventoryOf = reinterpret_cast<InventoryOfFn>(RedirectCall(A.inventoryCall, reinterpret_cast<void*>(&InventoryOfHook)));
+        Log("lists: loose items %s, corpses %s", g_systemQuery ? "one by one" : "NOT sorted out: all are taken",
+            g_inventoryOf ? "one by one" : "NOT sorted out: a corpse is taken whole");
+    }
+    // The server's chat receiver: the server object, for the player slots (per-player on/off).
+    if (A.players)
+        g_originalReceive = static_cast<ChatReceiveFn>(InstallHook(A.receive, reinterpret_cast<void*>(&ChatReceiveHook), 13));
+    if (!g_originalReceive)
+        Log("arealoot: player slots not found; /loot on|off for one player is unavailable");
+    g_values = kept ? g_kept->values : AllocNear(A.system); // the game already points at kept values
+    if (!g_values) {
+        Log("arealoot: no memory near the game code");
+        return false;
+    }
+    if (!kept)
+        for (int i = 0; i < kSiteCount; ++i)
+            g_values[i] = g_sites[i].vanilla;
+    if (g_kept && !kept) {
+        g_kept->values = g_values;
+        g_kept->collectCall = g_collectCall;
+        memcpy(g_kept->collectOriginal, g_collectOriginal, 5);
+        memcpy(g_kept->pullOriginal, g_pullOriginal, 6);
+        for (int i = 0; i < kSiteCount; ++i)
+            g_kept->original[i] = g_sites[i].original;
+        g_kept->valid = true;
+    }
+    g_ready = true;
+    Log("arealoot: ready (system %p, call %p)", A.system, g_collectCall);
+    return true;
+}
+
+void SetAcceptFirst(bool on, uint32_t offer)
+{
+    g_acceptFirst = on;
+    g_acceptOffer = offer;
+    Log("arealoot: accept first %s (offer %u)", on ? "on" : "off", offer);
+}
+
+void SetLootAllQuery(uint32_t a, uint32_t b)
+{
+    g_queryA = a;
+    g_queryB = b;
+    Log("arealoot: loot-all query %08x%s%08x", a, b ? " and " : "", b);
+}
+
+uint64_t PermissionTable()
+{
+    return g_permTable;
+}
+
+void Stats(uint32_t& foundA, uint32_t& foundB, uint32_t& sent)
+{
+    foundA = g_lastFoundA;
+    foundB = g_lastFoundB;
+    sent = g_sent;
+}
+
+bool Apply(float radius, bool instant, bool always)
+{
+    if (!g_ready)
+        return false;
+    SetReach(g_originalSystem ? 0 : radius); // each player's pass sets its own
+    for (int i = 0; i < kSiteCount; ++i) {
+        Site& s = g_sites[i];
+        int32_t disp = static_cast<int32_t>(reinterpret_cast<uint8_t*>(&g_values[i]) - (s.at + s.length));
+        if (!Write(s.at + s.length - 4, &disp, 4))
+            return false;
+    }
+    static const uint8_t nop6[6] = {0x66, 0x0F, 0x1F, 0x44, 0x00, 0x00};
+    if (!Write(g_pullJump, instant ? nop6 : g_pullOriginal, 6))
+        return false;
+    // Whether to pick up is decided per player in SystemHook; without the hook, for everyone at the call.
+    static const uint8_t movAl1[5] = {0xB0, 0x01, 0x90, 0x90, 0x90}; // mov al, 1
+    Write(g_collectCall, always && !g_originalSystem ? movAl1 : g_collectOriginal, 5);
+    Log("arealoot: %s, %s", instant ? "instant" : "pull in", g_originalSystem ? "each player's own radius" : "one radius for everyone");
+    return true;
+}
+
+// --- settings and chat commands -------------------------------------------------------------
+
+namespace {
+
+// autoloot.ini: how auto loot works for players who set nothing of their own (lists.h), and two things that are the same
+// for everyone: whether it runs at all, and whether loose loot goes straight into the bag or flies there.
+struct Settings {
+    bool enabled = true;
+    bool instant = true;
+    filters::Looting usual;
+};
+Settings g_settings;
+constexpr const char* kIniKeys[filters::kWays] = {"items", "corpses", "harvestables", "bosses", "bases", "chests"}; // as filters::Way
+char g_iniPath[MAX_PATH];
+
+// autoloot.ini in the data folder: next to the exe standalone, greeneye\auto-loot\ under the
+// Greeneye Loader.
+void IniPath()
+{
+    strcpy_s(g_iniPath, greeneye::DataPath("autoloot.ini"));
+}
+
+bool OnOff(const char* v, bool fallback)
+{
+    if (!_stricmp(v, "on") || !_stricmp(v, "true") || !_stricmp(v, "1") || !_stricmp(v, "yes"))
+        return true;
+    if (!_stricmp(v, "off") || !_stricmp(v, "false") || !_stricmp(v, "0") || !_stricmp(v, "no"))
+        return false;
+    return fallback;
+}
+
+void LoadSettings()
+{
+    IniPath();
+    char v[64];
+    auto get = [&](const char* key, const char* def) {
+        GetPrivateProfileStringA("autoloot", key, def, v, sizeof(v), g_iniPath);
+        return v;
+    };
+    g_settings.enabled = OnOff(get("enabled", "on"), true);
+    g_settings.instant = OnOff(get("instant", "on"), true);
+    filters::Looting usual;
+    filters::Store::ParseRadius(get("radius", "5"), usual.radius);
+    for (int i = 0; i < filters::kWays; ++i)
+        usual.on[i] = OnOff(get(kIniKeys[i], usual.on[i] ? "on" : "off"), usual.on[i]);
+    g_settings.usual = usual;
+    lists::SetUsual(usual);
+
+    // [players] off=<account ids, hex, comma-separated>: who switched auto loot off for themselves.
+    char list[4096];
+    GetPrivateProfileStringA("players", "off", "", list, sizeof(list), g_iniPath);
+    std::lock_guard<std::mutex> lock(g_optOutLock);
+    g_optedOut.clear();
+    for (char* tok = strtok(list, ", "); tok; tok = strtok(nullptr, ", "))
+        if (uint64_t id = _strtoui64(tok, nullptr, 16))
+            g_optedOut.push_back(id);
+}
+
+void SaveOptedOut()
+{
+    std::string list;
+    {
+        std::lock_guard<std::mutex> lock(g_optOutLock);
+        for (uint64_t id : g_optedOut) {
+            char hex[20];
+            sprintf_s(hex, "%llX", static_cast<unsigned long long>(id));
+            list += (list.empty() ? "" : ",") + std::string(hex);
+        }
+    }
+    WritePrivateProfileStringA("players", "off", list.c_str(), g_iniPath);
+}
+
+void SetOptedOut(uint64_t account, bool off)
+{
+    {
+        std::lock_guard<std::mutex> lock(g_optOutLock);
+        auto it = std::find(g_optedOut.begin(), g_optedOut.end(), account);
+        if (off && it == g_optedOut.end())
+            g_optedOut.push_back(account);
+        if (!off && it != g_optedOut.end())
+            g_optedOut.erase(it);
+    }
+    SaveOptedOut();
+}
+
+void SaveSettings()
+{
+    WritePrivateProfileStringA("autoloot", "enabled", g_settings.enabled ? "on" : "off", g_iniPath);
+    WritePrivateProfileStringA("autoloot", "radius", filters::Meters(g_settings.usual.radius).c_str(), g_iniPath);
+    for (int i = 0; i < filters::kWays; ++i)
+        WritePrivateProfileStringA("autoloot", kIniKeys[i], g_settings.usual.on[i] ? "on" : "off", g_iniPath);
+    WritePrivateProfileStringA("autoloot", "instant", g_settings.instant ? "on" : "off", g_iniPath);
+    for (const char* gone : {"limit", "chatAccess"}) WritePrivateProfileStringA("autoloot", gone, nullptr, g_iniPath); // every player sets their own
+}
+
+void ApplySettings()
+{
+    const Settings& st = g_settings;
+    g_on = st.enabled;
+    if (st.enabled)
+        Apply(st.usual.Meters(), st.instant, st.usual.on[filters::kLoose]);
+    else
+        Restore();
+}
+
+// What holds for a player (0: for those who set nothing of their own).
+std::string Describe(uint64_t sender)
+{
+    const auto own = lists::Of(sender);
+    const filters::Looting how = filters::With(own->choices, lists::Usual());
+    auto on = [&](filters::Way way) { return how.on[way] ? "on" : "off"; };
+    auto limit = [](int64_t v) { return v == filters::kNoLimit ? std::string("none") : std::to_string(v); };
+    char buf[200];
+    // The Auto Loot window reads these lines: keep "radius", "loose loot on|off" and
+    // "corpses on|off" in them, and " off" right after the tag when switched off.
+    sprintf_s(buf, "[Auto Loot] %sradius %s m, loose loot %s, corpses %s%s.", g_settings.enabled ? "" : "off (autoloot.ini on the host), ",
+              filters::Meters(how.radius).c_str(), on(filters::kLoose), on(filters::kCorpses),
+              how.on[filters::kLoose] && !g_settings.instant ? " (pulled in)" : "");
+    std::string s = std::string(buf) + " Harvestables " + on(filters::kHarvestables) + ". Inside bases " + on(filters::kBases) + ". Bosses " +
+                    on(filters::kBosses) + (A.chests ? std::string(". Chests ") + on(filters::kChests) : std::string()) + ". Limit " + limit(filters::kDefaultLimit) + ".";
+    s += OptedOut(sender) ? " Yours: off." : " Yours: on.";
+    if (own->limit != filters::kUnset) s += " Your limit: " + limit(own->limit) + ".";
+    if (salvage::Available()) {
+        const filters::Salvage mine = own->salvage;
+        s += std::string(" Salvage: ") + (mine.on ? "on" : "off") + ", up to " + filters::kRarityNames[mine.rarity] + ", " +
+             (mine.level == filters::Salvage::kAnyLevel ? std::string("any level") : "level " + std::to_string(mine.level)) + ".";
+    }
+    if (A.items) s += " Lowest gear level: " + (own->gearLevel ? std::to_string(own->gearLevel) : std::string("any")) + ".";
+    return s;
+}
+
+// "/loot salvage on | off | <rarity> [level] | level <number>|any", for the player alone. False: not understood.
+bool SetSalvage(uint64_t sender, std::string b, std::string c)
+{
+    auto lower = [](std::string& s) { for (char& ch : s) ch = static_cast<char>(tolower(static_cast<unsigned char>(ch))); };
+    lower(b), lower(c);
+    std::string tokens;
+    int rarity = 0;
+    if (b == "on" || b == "off") {
+        if (!c.empty()) return false;
+        lists::Set(sender, b == "on" ? "S+" : "S-");
+        return true;
+    }
+    if (filters::ParseRarity(b, rarity)) tokens = "SR" + std::to_string(rarity);
+    else if (b != "level" || c.empty()) return false;
+    if (!c.empty()) {
+        uint64_t level = 0;
+        if (c != "any" && (!filters::detail::Number(c, filters::Salvage::kMaxLevel, level) || !level)) return false;
+        tokens += " SL" + std::to_string(level);
+    }
+    lists::Set(sender, tokens);
+    return true;
+}
+
+// Handles "/loot ..." from sender and returns the answer. Everything is the sender's own; nobody needs to be an admin.
+std::string Command(const char* args, uint64_t sender)
+{
+    char a[32] = {}, b[32] = {}, c[32] = {};
+    sscanf_s(args, "%31s %31s %31s", a, static_cast<unsigned>(sizeof(a)), b, static_cast<unsigned>(sizeof(b)), c, static_cast<unsigned>(sizeof(c)));
+    if (!a[0])
+        return Describe(sender);
+    if (!_stricmp(a, "help"))
+        return "[Auto Loot] Your own settings: /loot on|off, /loot <1-50> (radius), /loot items on|off, /loot corpses on|off, /loot harvestables on|off, "
+               "/loot chests on|off, /loot bosses on|off, /loot bases on|off, /loot limit <number>|none, /loot salvage on|off, /loot salvage <rarity> <level>, /loot gear <level>|any. "
+               "Your item list: Shift+L.";
+    if (!sender)
+        return "[Auto Loot] could not tell who you are; try again in a moment.";
+    auto is = [&](std::initializer_list<const char*> words) {
+        for (const char* w : words)
+            if (!_stricmp(a, w))
+                return true;
+        return false;
+    };
+    if (is({"on", "off"})) {
+        SetOptedOut(sender, !_stricmp(a, "off"));
+        Log("arealoot: account %llX switched auto loot %s for themselves", static_cast<unsigned long long>(sender), a);
+        return Describe(sender);
+    }
+    if (is({"salvage"})) {
+        if (!salvage::Available())
+            return "[Auto Loot] salvaging is not available in this game version.";
+#ifdef AL_DEV
+        if (!_stricmp(b, "test"))
+        {
+            if (!_stricmp(c, "crops")) { // "salvage test crops <meters>"
+                const int r = atoi(strstr(args, c) + strlen(c));
+                g_lookAtCrops = r > 0 && r <= 1000 ? r : 100;
+                return "[Auto Loot] looking at the crops; see autoloot.log";
+            }
+            if (!_stricmp(c, "nest")) { // "salvage test nest <x> <y> <z>"
+                if (sscanf_s(strstr(args, c) + strlen(c), "%f %f %f", &g_testNest[0], &g_testNest[1], &g_testNest[2]) == 3) g_testNestSet = true;
+                return "[Auto Loot] test nest";
+            }
+            if (!_stricmp(c, "near")) {
+                g_near = std::clamp(static_cast<float>(atof(strstr(args, c) + strlen(c))), left::kNear, 50.0f);
+                return "[Auto Loot] test near " + std::to_string(g_near);
+            }
+            if (!_stricmp(c, "reach")) {
+                g_lookAtReach = true;
+                return "[Auto Loot] measuring; see autoloot.log";
+            }
+            if (!_stricmp(c, "chests")) {
+                g_lookAtChests = true;
+                return "[Auto Loot] looking at the chests; see autoloot.log";
+            }
+            return "[Auto Loot] test " + salvage::Test(std::string(c) + (strstr(args, c) + strlen(c)), sender);
+        }
+#endif
+        if (b[0] && !SetSalvage(sender, b, c))
+            return "[Auto Loot] /loot salvage on|off, or the most it may salvage: common, uncommon, rare, epic or legendary and a level "
+                   "(/loot salvage rare 20), or /loot salvage level <number>|any.";
+        return Describe(sender);
+    }
+    if (is({"gear"})) {
+        uint64_t level = 0;
+        if (_stricmp(b, "any") && !filters::detail::Number(b, filters::Salvage::kMaxLevel, level))
+            return "[Auto Loot] /loot gear <level>, or any: gear below that level is left where it is, or only taken when it gets salvaged.";
+        lists::Set(sender, "G" + std::to_string(level));
+        return Describe(sender);
+    }
+    char* end = nullptr;
+    const char* number = is({"radius", "range", "r"}) ? b : a;
+    const double r = strtod(number, &end);
+    if (end && end != number && !*end && r >= 0) {
+        const int tenths = static_cast<int>(std::clamp(r * 10, double(filters::kMinRadius), double(filters::kMaxRadius)) + 0.5);
+        lists::Set(sender, "WR" + std::to_string(tenths));
+        return Describe(sender);
+    }
+    if (is({"limit"})) {
+        const bool none = !_stricmp(b, "none") || !_stricmp(b, "off");
+        const long long n = none ? filters::kNoLimit : strtoll(b, &end, 10);
+        if (!b[0] || (!none && (end == b || *end)) || n < 0 || n > filters::kMaxLimit)
+            return "[Auto Loot] /loot limit <number>, or none: how many of an item you want before auto loot stops taking it.";
+        lists::Set(sender, "L" + std::to_string(n));
+        return Describe(sender);
+    }
+    int way = -1;
+    if (is({"items", "item", "loot", "drops", "drop", "loose"})) way = filters::kLoose;
+    else if (is({"corpses", "corpse", "bodies", "body", "enemies"})) way = filters::kCorpses;
+    else if (is({"harvestables", "harvest", "plants"})) way = filters::kHarvestables;
+    else if (is({"bosses", "boss", "elites"})) way = filters::kBosses;
+    else if (is({"bases", "base", "home"})) way = filters::kBases;
+    else if (is({"chests", "chest", "containers"})) way = filters::kChests;
+    if (way < 0)
+        return "[Auto Loot] unknown command. /loot help";
+    const bool now = filters::With(lists::Of(sender)->choices, lists::Usual()).on[way];
+    lists::Set(sender, std::string("W") + filters::kWayNames[way].token + (OnOff(b, !now) ? "+" : "-"));
+    return Describe(sender);
+}
+
+// Every command, its answers as lines.
+void Answer(const char* args, uint64_t sender, std::vector<std::string>& answers)
+{
+    if (!lists::Command(args, sender, answers)) answers.push_back(Command(args, sender));
+}
+
+} // namespace
+
+bool Start()
+{
+    if (!Init())
+        return false;
+    itemdb::Init();
+    salvage::Init();
+    lists::Load();
+    LoadSettings();
+    ApplySettings();
+    SaveSettings(); // writes the file with all keys on first start
+    Log("arealoot: %s (ini %s)", Describe(0).c_str(), g_iniPath);
+    return true;
+}
+
+bool Hosting()
+{
+    return g_ready && GetTickCount64() - g_lastRun.load() < 2000;
+}
+
+// The host's own player: record 1 of the permission table (the player who started the world).
+bool LocalPlayer(uint64_t& account)
+{
+    for (auto& t : g_tables) {
+        auto* table = reinterpret_cast<uint8_t*>(t.load());
+        if (!table)
+            continue;
+        __try {
+            if (*reinterpret_cast<uint32_t*>(table) == 1 && *reinterpret_cast<uint64_t*>(table + 8)) {
+                account = *reinterpret_cast<uint64_t*>(table + 8);
+                return true;
+            }
+        } __except (EXCEPTION_EXECUTE_HANDLER) {
+        }
+    }
+    return false;
+}
+
+bool LocalCommand(const char* args, std::vector<std::string>& answers)
+{
+    uint64_t account = 0;
+    if (!Hosting() || !LocalPlayer(account))
+        return false;
+    Answer(args, account, answers);
+    return true;
+}
+
+int LocalSalvaged(salvage::Done* out, int max)
+{
+    uint64_t account = 0;
+    return salvage::AnyDone() && Hosting() && LocalPlayer(account) ? salvage::TakeDone(account, out, max) : 0;
+}
+
+int LocalLeft(left::Left* out, int max)
+{
+    uint64_t account = 0;
+    return g_anyLeft.load() && Hosting() && LocalPlayer(account) ? TakeLeft(account, out, max) : 0;
+}
+
+bool LocalPause(bool on)
+{
+    uint64_t account = 0;
+    if (!Hosting() || !LocalPlayer(account))
+        return false;
+    SetPaused(account, on);
+    return true;
+}
+
+// The settings, asked for or changed by the player's game itself (Kiln's page): the answer ends in a tab, for that
+// game's Auto Loot to keep out of the chat.
+static bool HiddenSettings(const char* text, size_t length, uint64_t sender, std::vector<std::string>& answers)
+{
+    if (!HandleChat(text, length, sender, answers)) return false;
+    for (std::string& answer : answers) answer += '\t';
+    return true;
+}
+
+bool HandleHidden(const char* text, size_t length, uint64_t sender, std::vector<std::string>& answers)
+{
+    static const char kOn[] = "/loot pause on", kOff[] = "/loot pause off";
+    const bool on = length == sizeof(kOn) - 1 && !memcmp(text, kOn, length);
+    const bool off = length == sizeof(kOff) - 1 && !memcmp(text, kOff, length);
+    if (!g_ready)
+        return false;
+    if (on || off) {
+        SetPaused(sender, on);
+        return true;
+    }
+    if (length < 6 || memcmp(text, "/loot ", 6)) return HiddenSettings(text, length, sender, answers);
+    // The window's own questions about the player's item list.
+    if (lists::Command(std::string_view(text + 6, length - 6), sender, answers)) return true;
+    return HiddenSettings(text, length, sender, answers);
+}
+
+bool HandleChat(const char* text, size_t length, uint64_t sender, std::vector<std::string>& answers)
+{
+    if (!g_ready || length < 5 || _strnicmp(text, "/loot", 5) != 0 || (length > 5 && text[5] != ' '))
+        return false;
+    std::string line(text, length);
+    Answer(line.c_str() + 5, sender, answers);
+    return true;
+}
+
+void Restore()
+{
+    if (!g_ready)
+        return;
+    for (Site& s : g_sites)
+        Write(s.at + s.length - 4, &s.original, 4);
+    Write(g_collectCall, g_collectOriginal, 5);
+    Write(g_pullJump, g_pullOriginal, 6);
+    Log("arealoot: game values restored");
+}
+
+void UseKept(const GreeneyeHost* host)
+{
+    g_kept = static_cast<Kept*>(host->keep("auto-loot.arealoot.2", sizeof(Kept)));
+    itemdb::UseKept(host);
+}
+
+} // namespace arealoot

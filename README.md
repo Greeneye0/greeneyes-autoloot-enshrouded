@@ -1,0 +1,67 @@
+# Greeneye's Autoloot for Enshrouded
+
+It only takes what you want.
+
+![Greeneye's Autoloot](dist/nexus/images/header.jpg)
+
+Picks up the loot around you: loose drops, corpses and, if you want, wild plants, ripe crops and world chests. You choose which items it takes and how many of each.
+
+- **Your own list.** Skip what is on it, or pick up only what is on it. Single items or whole categories, and a lowest gear level.
+- **Limits.** Stops at 1000 of an item, counting your backpack and the storage in all your bases. Change it for everything or for one item.
+- **Salvage as you loot.** Old gear turns into runes, up to a rarity and level you pick.
+- **Crops only when ripe**, read from their growing stage.
+- **Everyone has their own settings**, on servers too. No admin needed.
+- **Shift+L** opens the settings (controller: hold LB and press B). **Alt+L** turns it on or off.
+
+[Nexus Mods page](https://www.nexusmods.com/enshrouded/mods/564) · [Download](https://github.com/Greeneye0/greeneyes-autoloot-enshrouded/releases/latest) · [Full guide](dist/README.txt)
+
+## Install
+
+One ZIP for everything. Whatever runs the world does the looting, so that is where the mod has to be.
+
+| How you play | Where it has to be | Also in your own game? |
+| --- | --- | --- |
+| Alone, or friends join you | your game | it is there already |
+| You join a friend's world | your friend's game | only for the Shift+L window |
+| You play on a dedicated server | the server | only for the Shift+L window |
+
+**By hand (Windows)**: close the game and copy `dbgcore.dll` and the `greeneye` folder next to `enshrouded.exe`.
+
+**With Kiln**: close the game, choose **Add Mod** in your Kiln profile and pick the ZIP without extracting it. Leave the Greeneye entry on, since it runs the mod.
+
+**Dedicated server**: stop it and copy `dbgcore.dll` and the `greeneye` folder next to `enshrouded_server.exe`.
+
+**Linux (Steam Deck, Proton, Wine)**: see `LINUX.txt` in the ZIP. Not tested with this mod yet.
+
+## Building
+
+Needs the Visual Studio 2022 Build Tools (x64). Python 3 is only for the tools.
+
+```
+build.bat              -> bin\loader\auto-loot.dll and mod.json
+build-dev.bat          -> bin-dev\loader\...: test commands included, never ship it
+tests\run.bat          -> the offline tests (crops, lists, limits, salvage rules, window layout)
+kiln\build.ps1         -> the optional Kiln settings page (needs the .NET SDK and Kiln)
+```
+
+`tools\package.py` packs the release ZIP with tools shared by all my mods, which are not in this repo.
+
+The mod runs in the [Greeneye Loader](https://github.com/Greeneye0/greeneye-loader-enshrouded): `greeneye\auto-loot\auto-loot.dll` with its `mod.json`.
+
+## How it works
+
+- `arealoot.cpp`: the looting, on whatever runs the world. It works inside the game's own pickup system and goes through the game's own actions, so loot, plants and chests behave as if the player had pressed E.
+- `lists.cpp`, `filters.h`: each player's settings, item list and limits (`autoloot-items.txt`). `stock.cpp` counts the storage in all bases.
+- `crop_rule.h`, `growth_data.h`: when a plant is ripe, and what it gives. `salvage.cpp`, `salvage_rule.h`: gear into runes.
+- `window.cpp`, `panel.cpp`, `picker.cpp`: the settings window and the item page, drawn with the game's own interface. `nativeflame.h`: the ring on the ground.
+- `lang.cpp`: the words, in 15 languages. `kiln_items.cpp` and `kiln/Companion.cs`: the Kiln page.
+- `layout_table.cpp`, `layout_core.h`: where things are in the game. Almost all of it is found in the game's code at start instead of being a fixed number. What can't be found switches off only the part that needs it, and `autoloot.log` says so.
+
+## Thanks
+
+- **Lomack**, for helping test.
+- **cw**, for the plant list of [Auto Loot Plus](https://www.nexusmods.com/enshrouded/mods/170) (MIT License, see [third_party/auto-loot-plus](third_party/auto-loot-plus)).
+
+## License
+
+MIT, see [LICENSE](LICENSE). Made with the help of AI (Claude by Anthropic); the banner art is AI-generated. Enshrouded and its assets belong to Keen Games.

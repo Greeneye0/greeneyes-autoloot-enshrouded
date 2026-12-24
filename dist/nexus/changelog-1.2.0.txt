@@ -1,0 +1,11 @@
+First public release. Thanks to Lomack for helping test!
+Picks up loose loot and corpses around you, within 1 to 50 meters.
+Harvestables: wild plants, and crops only once they are fully grown, read from their growing stage.
+World Chests: opens chests within your radius and takes only what you want from them.
+Items and Limits: skip the items on your list, or pick up only those. Whole categories and a lowest gear level too.
+Limits: stops at 1000 of an item, counting your backpack and the storage in all bases. Change it for everything or for single items.
+Salvage Gear: turns looted gear into runes, up to a rarity and a level you choose, and shows each piece.
+Every setting is each player's own, on servers too. No admin needed.
+A settings window in the game's own style, in all 15 languages, for mouse and controller.
+Optional Kiln settings page with your item list on it. One ZIP for the normal install, Kiln and dedicated servers.
+Finds its place in the game's code by itself, so most game updates should not break it.

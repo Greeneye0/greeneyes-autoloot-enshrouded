@@ -1,0 +1,1 @@
+Picks up the loot around you: drops, corpses and, if you want, plants, ripe crops and chests. Choose which items it takes and how many, counting the storage in all your bases. Old gear can become runes on the way. Shift+L opens the settings. For solo play, hosted worlds and dedicated servers.

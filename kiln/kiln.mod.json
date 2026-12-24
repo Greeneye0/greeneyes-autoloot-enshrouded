@@ -1,0 +1,18 @@
+{
+  "id": "auto-loot-controls",
+  "name": "Greeneye's Autoloot",
+  "author": "GreeneyeDS",
+  "url": "https://www.nexusmods.com/enshrouded/mods/564",
+  "side": "client",
+  "settingsFor": {
+    "engine": "greeneye",
+    "id": "auto-loot"
+  },
+  "apiVersion": "0.2.48",
+  "version": "1.2.0",
+  "entryAssembly": "AutoLootControls.dll",
+  "description": "Pick up nearby loot by itself, with a list of items, limits and salvaging.",
+  "dependencies": {
+    "kiln": ">=0.2.0-dev.33.7"
+  }
+}

@@ -1,0 +1,26 @@
+# build output
+build/
+build-dev/
+build-hot/
+bin/
+bin-dev/
+bin-hot/
+*.obj
+*.pdb
+*.exp
+*.lib
+*.ilk
+__pycache__/
+
+# release archives are attached to GitHub releases / Nexus, not committed
+dist/*.zip
+
+# kept locally: old copies, the banner's sources, survey dumps from the game
+backups/
+art/
+media/
+/*.json
+!/mod.json
+/*.mjs
+NOTES.md
+BEFORE-NEXT-RELEASE.md
