@@ -77,6 +77,8 @@ void Host(layout::Table& t)
     t.Declare("taken", "never the same plant twice");
     t.Declare("chests", "opening world chests");
     t.Requires("chests", "corpse"); // what is not wanted stays in them
+    t.Declare("break", "smashing barrels, crates and furniture");
+    t.Requires("break", "act,limits,zones"); // never without knowing where the bases are
     t.Declare("salvage", "salvaging looted gear");
     t.Declare("looseGear", "how good gear lying on the ground is");
     t.Declare("tell", "telling the other players in the world what was salvaged");
@@ -140,6 +142,33 @@ void Host(layout::Table& t)
     A.zoneOffsetTurn = t.Field("ecs.trigger.turn", "zones", SHAPE, "offset.orientationOffset");
     A.abandoned = t.Field("ecs.base.wasAbandoned", "zones", "keen::ecs::BaseIdComponent", "wasAbandoned");
     A.orientation = t.Field("ecs.transform.orientation", "zones", "keen::ecs::CurrentTransform", "transform.orientation");
+
+    {
+        const char *f = "break", *BASE = "keen::ecs::BaseHitEvent", *HIT = "keen::ecs::HitEvent", *PLACE = "keen::ecs::CurrentTransform";
+        Hit& h = A.hit;
+        h.size = t.Size("event.hit.size", f, HIT);
+        const uint64_t base = t.Size("event.hit.baseSize", f, BASE);
+        h.rootTarget = t.Field("event.hit.rootTarget", f, HIT, "rootTargetId");
+        h.transform = t.Field("event.hit.transform", f, BASE, "targetTransform");
+        h.volumeLo = t.Field("event.hit.volumeMin", f, BASE, "volumeMin");
+        h.volumeHi = t.Field("event.hit.volumeMax", f, BASE, "volumeMax");
+        h.material = t.Field("event.hit.material", f, BASE, "materialB");
+        h.position = t.Field("event.hit.position", f, BASE, "position");
+        h.direction = t.Field("event.hit.direction", f, BASE, "hitDirection");
+        h.target = t.Field("event.hit.target", f, BASE, "targetId");
+        h.flags = t.Field("event.hit.flags", f, BASE, "flags");
+        h.hasVolume = t.Field("event.hit.hasVolume", f, BASE, "hasVolume");
+        const uint64_t bit = t.Enum("event.hit.killingBlow", f, "keen::ecs::HitEventFlags", "WasKillingBlow");
+        const uint64_t quiet = t.Enum("event.hit.noNumber", f, "keen::ecs::HitEventFlags", "HideEffective");
+        h.breaks = 1u << (bit & 31) | 1u << (quiet & 31);
+        t.Check("event.hit.killingBlow", bit < 32 && quiet < 32, "the flags no longer fit their field");
+        A.transformSize = t.Size("transform.size", f, "keen::WorldTransform");
+        A.turn = t.Field("transform.turn", f, PLACE, "transform.orientation");
+        A.scale = t.Field("transform.scale", f, PLACE, "transform.scale");
+        t.Check("event.hit.size", h.size > 8 && h.size <= 0xff, "an event may have 8 to 255 bytes");
+        t.Check("event.hit.rootTarget", h.rootTarget >= base && h.rootTarget + 4 <= h.size, "a hit no longer starts with what all hits share");
+        t.Check("transform.size", h.transform + A.transformSize <= base && A.turn + 16 <= A.transformSize && A.scale + 12 <= A.transformSize, "a place has another shape");
+    }
 
     A.owner = t.Field("ecs.owner", "ripe", "keen::ecs::OwnerRelationship", "ownerEntityId");
     A.levels = t.Field("ecs.upgrade.levels", "ripe", "keen::ecs::Upgrade", "levels");
@@ -205,6 +234,7 @@ void Host(layout::Table& t)
     A.ripe = t.On("ripe");
     A.taken = t.On("taken");
     A.chests = t.On("chests");
+    A.breaking = t.On("break");
 }
 
 // UiDispatch's jump table (as Quick Deposit reads it): "dec eax; mov rdi, rcx; cmp eax, last; ja; ... movzx eax, byte

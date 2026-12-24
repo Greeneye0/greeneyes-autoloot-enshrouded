@@ -19,6 +19,7 @@ struct View {
     bool harvestables = false;
     bool bosses = true, bases = true;
     bool chests = false, chestsKnown = false; // chestsKnown: the server can open them
+    bool smash = false, smashKnown = false; // likewise breaking barrels, crates and furniture
     bool salvageKnown = false, salvage = false; // the server can salvage; this player has it on
     int salvageRarity = 1, salvageLevel = 10;   // the most it may salvage (level 0: any)
 #ifdef AL_DEV
@@ -40,7 +41,7 @@ void SetTerrainWorld(void* (*get)());
 struct Changes {
     bool radius = false; // the slider moved (value in radiusValue)
     float radiusValue = 0;
-    int toggled = -1;    // 0 own switch, 1 loose loot, 2 corpses, 3 harvestables, 4 bosses, 5 bases, 6 salvaging, 7 chests; the new value in toggledOn
+    int toggled = -1;    // 0 own switch, 1 loose loot, 2 corpses, 3 harvestables, 4 bosses, 5 bases, 6 salvaging, 7 chests, 8 smashing; the new value in toggledOn
     bool toggledOn = false;
     int salvageRarity = -1, salvageLevel = -1; // set: the new value
     bool openItems = false; // "Items and Limits" was pressed

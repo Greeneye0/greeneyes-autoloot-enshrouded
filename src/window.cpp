@@ -130,6 +130,7 @@ struct Status {
     bool oldSettings = false; // an Auto Loot before 1.2.0 on the server: only its admins may change what is not "mine"
     bool bosses = true, bases = true;
     bool chests = false, chestsKnown = false; // chestsKnown: the server can open world chests
+    bool smash = false, smashKnown = false;   // likewise breaking barrels, crates and furniture
     bool salvageKnown = false, salvage = false; // the server can salvage; it is on for this player
     int salvageRarity = 1, salvageLevel = 10;   // level 0: any
     int gearLevel = -1;                         // the lowest that is picked up, 0: any; -1: the server knows none
@@ -394,6 +395,7 @@ void KilnControls(int screen)
         st.gearLevel = gear;
         lines.push_back("/loot gear " + (gear ? std::to_string(gear) : std::string("any")));
     }
+    flag(15, &Status::smash, "/loot smash ", st.smashKnown);
     link.Key(0, g_fileKeys.open, g_keys.open);
     link.Key(1, g_fileKeys.quick, g_keys.quick);
     link.Done();
@@ -689,6 +691,8 @@ bool ParseAnswer(const char* text, size_t len)
     st.bosses = s.find("Bosses off") == std::string::npos;
     st.chests = s.find("Chests on") != std::string::npos;
     st.chestsKnown = st.chests || s.find("Chests off") != std::string::npos;
+    st.smash = s.find("Smashing on") != std::string::npos;
+    st.smashKnown = st.smash || s.find("Smashing off") != std::string::npos;
     auto limitAt = [&s](const char* before, int64_t& out) {
         const size_t at = s.find(before);
         if (at == std::string::npos) return false;
@@ -934,6 +938,8 @@ void TickPanel()
     view.bases = st.bases;
     view.chests = st.chests;
     view.chestsKnown = st.chestsKnown;
+    view.smash = st.smash;
+    view.smashKnown = st.smashKnown;
     view.lists = st.lists;
     view.salvageKnown = st.salvageKnown;
     view.salvage = st.salvage;
@@ -1052,18 +1058,18 @@ void TickPanel()
 #endif
     if (changes.openItems) EnterItems();
     if (changes.close) Close(" (its button)");
-    if (changes.toggled >= 0 && changes.toggled < 8) {
-        static const char* const kCommands[8] = {"/loot ", "/loot items ", "/loot corpses ", "/loot harvestables ", "/loot bosses ", "/loot bases ", "/loot salvage ", "/loot chests "};
+    if (changes.toggled >= 0 && changes.toggled < 9) {
+        static const char* const kCommands[9] = {"/loot ", "/loot items ", "/loot corpses ", "/loot harvestables ", "/loot bosses ", "/loot bases ", "/loot salvage ", "/loot chests ", "/loot smash "};
         SendChat(std::string(kCommands[changes.toggled]) + (changes.toggledOn ? "on" : "off"));
         std::lock_guard<std::mutex> lock(g_lock);
-        bool* field[8] = {&g_status.mine, &g_status.items, &g_status.corpses, &g_status.harvestables, &g_status.bosses, &g_status.bases, &g_status.salvage, &g_status.chests};
+        bool* field[9] = {&g_status.mine, &g_status.items, &g_status.corpses, &g_status.harvestables, &g_status.bosses, &g_status.bases, &g_status.salvage, &g_status.chests, &g_status.smash};
         *field[changes.toggled] = changes.toggledOn;
         g_statusChanged = true;
     }
 #ifdef AL_DEV
     char snap[700];
-    sprintf_s(snap, "{\"open\":true,\"panel\":true,\"known\":%s,\"lists\":%d,\"bosses\":%d,\"bases\":%d,\"radius\":%g,\"mine\":%d,\"items\":%d,\"corpses\":%d,\"harvestables\":%d,\"chests\":%d,\"salvageKnown\":%d,\"salvage\":%d,\"rarity\":%d,\"level\":%d,\"top\":%d,\"status\":%s}",
-              st.known ? "true" : "false", st.lists, st.bosses, st.bases, st.radius, st.mine, st.items, st.corpses, st.harvestables, st.chestsKnown ? st.chests : -1, st.salvageKnown, st.salvage, st.salvageRarity, st.salvageLevel, view.topLevel, JsonString(status).c_str());
+    sprintf_s(snap, "{\"open\":true,\"panel\":true,\"known\":%s,\"lists\":%d,\"bosses\":%d,\"bases\":%d,\"radius\":%g,\"mine\":%d,\"items\":%d,\"corpses\":%d,\"harvestables\":%d,\"chests\":%d,\"smash\":%d,\"salvageKnown\":%d,\"salvage\":%d,\"rarity\":%d,\"level\":%d,\"top\":%d,\"status\":%s}",
+              st.known ? "true" : "false", st.lists, st.bosses, st.bases, st.radius, st.mine, st.items, st.corpses, st.harvestables, st.chestsKnown ? st.chests : -1, st.smashKnown ? st.smash : -1, st.salvageKnown, st.salvage, st.salvageRarity, st.salvageLevel, view.topLevel, JsonString(status).c_str());
     std::lock_guard<std::mutex> lock(g_lock);
     g_testSnapshot = snap;
 #endif

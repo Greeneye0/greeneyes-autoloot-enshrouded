@@ -28,6 +28,7 @@ SECTIONS = [
 "[b]Loose loot and corpses[/b] within your radius, from 1 to 50 meters. Corpses are searched the way pressing E does it, so special items come along.",
 "[b]Plants and crops, if you want.[/b] Wild plants, and your own crops once they are fully grown. Young ones stay in the ground.",
 "[b]World chests, if you want.[/b] It takes what your list allows and leaves the rest inside.",
+"[b]Barrels, crates and furniture, if you want.[/b] It smashes them and picks up what falls out. Never in or right next to a base.",
 "[b]Your own item list.[/b] Skip what you don't need, or pick up only what you list. One item at a time or a whole category, such as armor, weapons, bait or food.",
 "[b]Limits.[/b] It stops at 1000 of an item, counting your backpack and the storage in [b]all[/b] your bases. Set another number for everything or for one item. Runes and other currency have no limit.",
 "[b]Salvage as you loot.[/b] Old gear turns into runes, up to a rarity and level you pick. A message shows each piece.",
@@ -76,7 +77,7 @@ Coming from the normal install? Leave the [i]greeneye[/i] folder where it is, so
 """ + items(
 "[b]Radius[/b]: 1 to 50 m. While you change it, the window clears away and a ring on the ground shows how far it reaches. Loose loot needs a clear line of sight. Corpses, plants and chests do not, so a large radius reaches into rooms you haven't been in.",
 "[b]Loose Loot[/b], [b]Corpses[/b], [b]Bosses and Elites[/b]: on at first.",
-"[b]World Chests[/b] and [b]Harvestables[/b]: off at first.",
+"[b]World Chests[/b], [b]Smash Objects[/b] and [b]Harvestables[/b]: off at first.",
 "[b]Inside Bases[/b]: turn it off to leave everything inside building zones alone.",
 "[b]Salvage Gear[/b], [b]Highest Rarity[/b], [b]Highest Level[/b]: see Salvaging.",
 "[b]Items and Limits[/b]: your list, see below.") + "\n" + pic('1798104674-54220713')),
@@ -94,6 +95,13 @@ Coming from the normal install? Leave the [i]greeneye[/i] folder where it is, so
 "[b]A chest that needs a lockpick[/b] is opened if you carry the right one, and that uses it up, just as by hand.",
 "[b]Never opened:[/b] your own storage, chests that need a key, and the sarcophagi in the Hollow Halls that ask for ectoplasm.")),
 
+('Smashing', """Smash Objects breaks barrels, crates, jars, sacks, vases and furniture within your radius and picks up what falls out: some of what they are made of, and in many of them a little loot. Your list and your limits count here too, so a plain table stays whole when you don't want its wood.
+""" + items(
+"[b]Never smashed:[/b] anything in a base or within 2 meters of one, whoever owns it, also when it was abandoned.",
+"[b]Also left alone:[/b] whatever a chest, a note or another thing you can use stands on, lights, crafting stations, doors, and barrels that explode.",
+"[b]Quiet and free:[/b] enemies don't hear it and your weapon doesn't wear. When your backpack is too full for the pieces, it stops smashing.",
+"[b]On a server[/b] this needs version 1.3.0 there.")),
+
 ('Salvaging', """Off at first. Gear that Auto Loot has just picked up becomes runes, the way the game's own Salvage does it, if it isn't above your highest rarity [b]and[/b] your highest level. It starts at Uncommon and level 10.
 
 What you already have, wear, craft, store or take out of a chest yourself is never touched. Salvaged gear is gone for good."""),
@@ -103,7 +111,7 @@ What you already have, wear, craft, store or take out of a chest yourself is nev
 ('Compatibility', items(
 "[b]Made to survive game updates.[/b] The mod finds its place in the game's code when it starts. If an update moves something it can't find again, it switches off only that part and says so in its log.",
 "[b]Use one auto loot mod at a time.[/b] Two of them would grab the same loot.",
-"[b]What I tested:[/b] single player and worlds I host. Version 1.2.0 with several players and on a dedicated server is newer ground, so please tell me how it goes.",
+"[b]What I tested:[/b] single player and worlds I host. Several players at once and dedicated servers are newer ground, so please tell me how it goes.",
 "[b]Players who may not change a world[/b] (a server role without that right) get no loot from it.",
 "[b]It waits while you have a screen open[/b] or are in the middle of an action, and catches up after. On a dedicated server this needs the mod in your game too.",
 "[b]Runs next to other mods.[/b] It uses the Greeneye Loader ([i]dbgcore.dll[/i]), which all my mods share.")),
@@ -116,6 +124,7 @@ Something stays on the ground? Look at Items and Limits first: it may be at its 
 
 ('Credits', items(
 "[b]Lomack[/b], for helping test. Thank you!",
+"[b]FWSWBN[/b] and [b]hynotes[/b], for the idea to smash barrels and furniture.",
 "[b]cw[/b], for the plant list of [url=https://www.nexusmods.com/enshrouded/mods/170]Auto Loot Plus[/url] (MIT License), which tells wild plants from planted ones.")),
 ]
 

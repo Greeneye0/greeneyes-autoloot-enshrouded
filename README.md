@@ -4,11 +4,12 @@ It only takes what you want.
 
 ![Greeneye's Autoloot](dist/nexus/images/header.jpg)
 
-Picks up the loot around you: loose drops, corpses and, if you want, wild plants, ripe crops and world chests. You choose which items it takes and how many of each.
+Picks up the loot around you: loose drops, corpses and, if you want, wild plants, ripe crops, world chests and what's inside barrels and crates. You choose which items it takes and how many of each.
 
 - **Your own list.** Skip what is on it, or pick up only what is on it. Single items or whole categories, and a lowest gear level.
 - **Limits.** Stops at 1000 of an item, counting your backpack and the storage in all your bases. Change it for everything or for one item.
 - **Salvage as you loot.** Old gear turns into runes, up to a rarity and level you pick.
+- **Smashes barrels, crates and furniture**, if you want. Never in or right next to a base.
 - **Crops only when ripe**, read from their growing stage.
 - **Everyone has their own settings**, on servers too. No admin needed.
 - **Shift+L** opens the settings (controller: hold LB and press B). **Alt+L** turns it on or off.
@@ -52,6 +53,7 @@ The mod runs in the [Greeneye Loader](https://github.com/Greeneye0/greeneye-load
 
 - `arealoot.cpp`: the looting, on whatever runs the world. It works inside the game's own pickup system and goes through the game's own actions, so loot, plants and chests behave as if the player had pressed E.
 - `lists.cpp`, `filters.h`: each player's settings, item list and limits (`autoloot-items.txt`). `stock.cpp` counts the storage in all bases.
+- `break_rule.h`, `breakables.h`: which objects may be smashed, and what they give.
 - `crop_rule.h`, `growth_data.h`: when a plant is ripe, and what it gives. `salvage.cpp`, `salvage_rule.h`: gear into runes.
 - `window.cpp`, `panel.cpp`, `picker.cpp`: the settings window and the item page, drawn with the game's own interface. `nativeflame.h`: the ring on the ground.
 - `lang.cpp`: the words, in 15 languages. `kiln_items.cpp` and `kiln/Companion.cs`: the Kiln page.
@@ -60,6 +62,7 @@ The mod runs in the [Greeneye Loader](https://github.com/Greeneye0/greeneye-load
 ## Thanks
 
 - **Lomack**, for helping test.
+- **FWSWBN** and **hynotes**, for the idea to smash barrels and furniture.
 - **cw**, for the plant list of [Auto Loot Plus](https://www.nexusmods.com/enshrouded/mods/170) (MIT License, see [third_party/auto-loot-plus](third_party/auto-loot-plus)).
 
 ## License

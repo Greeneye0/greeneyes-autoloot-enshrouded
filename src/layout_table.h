@@ -19,6 +19,12 @@ struct Event {
     uint64_t size, guest, host, offer;
 };
 
+// The game's word that something was hit (keen::ecs::HitEvent), as far as breaking an object needs it.
+struct Hit {
+    uint64_t size, transform, volumeLo, volumeHi, material, position, direction, target, flags, hasVolume, rootTarget;
+    uint32_t breaks; // the flags of a hit that breaks, without a number on the screen
+};
+
 struct Layout {
     // ---- the game's loot system: it runs for every player in every tick, over a context of pointers ----
     Load box, radius, radiusSpecial;    // the search box's half size, the reach, the reach in a special state
@@ -54,6 +60,9 @@ struct Layout {
     // ---- bases: the altar's keen::ecs::TriggerShape is the building zone ----
     uint64_t zoneShape, zoneBox, zoneRange, zoneOffsetLocal, zoneOffsetWorld, zoneOffsetTurn; // the ranges are half extents
     uint64_t abandoned, orientation;                // BaseIdComponent.wasAbandoned, WorldTransform.orientation
+    // ---- breaking barrels, crates and furniture ----
+    Hit hit;
+    uint64_t transformSize, turn, scale;            // keen::WorldTransform and in it
     // ---- salvage: the server's "inventory_actions" system and the request it runs ----
     uint8_t* inventoryActions;
     uint64_t inputAction, consumedAction;                           // keen::ecs::PlayerInput / ServerConsumedPlayerInput
@@ -91,7 +100,7 @@ struct Layout {
     uint64_t heading, highlight, gradient, rowBackground, rowColour, nineSliceBorder, styleDefault, styleColour, textInput;
 
     // features: true when every value they need was found
-    bool items, corpse, loose, limits, zones, ripe, taken, salvaging, looseGear, chests, tell;
+    bool items, corpse, loose, limits, zones, ripe, taken, salvaging, looseGear, chests, breaking, tell;
     // ---- the ring: the game client -> its world -> the ECS world's singletons (name hash, object), for ecs::VoxelGrid ----
     uint64_t clientWorld, singletons, singletonSize, singletonHash;
     bool ring;

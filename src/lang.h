@@ -6,12 +6,12 @@ namespace lang {
 
 enum class Str : int {
     // the settings page
-    Title, RowRadius, RowMine, RowItems, RowCorpses, RowHarvest, RowBosses, RowBases, RowChests,
+    Title, RowRadius, RowMine, RowItems, RowCorpses, RowHarvest, RowBosses, RowBases, RowChests, RowBreak,
     RowSalvage, RowRarity, RowLevel, AnyLevel, On, Off, ItemsButton,
     Asking, NoAnswer, ServerOff, OldSettings, OldServer,
     // beside the settings: what the one pointed at does
     Close, Current, Default, QuickTip,
-    HelpMine, HelpRadius, HelpLoose, HelpCorpses, HelpHarvest, HelpBosses, HelpBases, HelpChests, HelpSalvage, HelpRarity, HelpLevel, HelpItems,
+    HelpMine, HelpRadius, HelpLoose, HelpCorpses, HelpHarvest, HelpBosses, HelpBases, HelpChests, HelpBreak, HelpSalvage, HelpRarity, HelpLevel, HelpItems,
     // the simple item page
     Simple, OwnLimits, OwnLimitsHelp, EnterWorld, WhatToPick, AllExcept, OnlyThese, ListSkip, ListTake, AddItem, Add, Remove, EmptySkip, EmptyOnly, Advanced,
     // the advanced one

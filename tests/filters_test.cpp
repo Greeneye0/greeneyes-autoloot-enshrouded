@@ -141,6 +141,8 @@ int main()
         Check(mine.Meters() > 12.49f && mine.Meters() < 12.51f, "in meters");
         for (const char* bad : {"W", "WR", "WR9", "WR501", "WRx", "WL", "WLx", "WL+-", "WX", "WXx", "WZ+", "WR+"}) Check(!Edit(p, bad), bad);
         Check(With(p.choices, host) == mine, "what is not understood changes nothing");
+        Check(!Looting{}.on[kBreak] && Edit(p, "WS+") && With(p.choices, host).on[kBreak] && !With(p.choices, host).on[kChests], "smashing is off until the player switches it on");
+        Check(Edit(p, "WS.") && !With(p.choices, host).on[kBreak], "and off again");
         Check(Edit(p, "WX+") && With(p.choices, host).on[kChests] && !With(p.choices, host).on[kHarvestables], "chests on, for this player alone");
         Player q;
         int64_t server = 0;
@@ -154,7 +156,7 @@ int main()
         r.Parse(s.Text());
         Check(r.players[7].choices == p.choices && r.players[8].choices == s.players[8].choices && r.players[7].kept.empty(), "read back from the file, each their own");
         Check(r.Text() == s.Text(), "and written the same again");
-        r.Parse("[7]\nradius = 7.5\nloose loot = off\ninside bases = on\nchests = on\ncorpses = maybe\n[8]\nradius = 90\n[b]\nradius = 50\n[9]\nradius = 0.2\n[a]\nradius = far\n");
+        r.Parse("[7]\nradius = 7.5\nloose loot = off\ninside bases = on\nchests = on\nsmashing = on\ncorpses = maybe\n[8]\nradius = 90\n[b]\nradius = 50\n[9]\nradius = 0.2\n[a]\nradius = far\n");
         Check(r.players[7].choices.radius == 75 && r.players[7].choices.on[kLoose] == Rule::Leave && r.players[7].choices.on[kBases] == Rule::Take && r.players[7].choices.on[kChests] == Rule::Take, "written by hand");
         Check(r.players[7].kept.size() == 1 && r.players[7].choices.on[kCorpses] == Rule::None, "a wrong word is kept aside");
         Check(r.players[8].choices.radius == 500 && r.players[9].choices.radius == 10 && r.players[10].choices.radius == 0 && r.players[11].choices.radius == 500, "a radius out of reach is brought back into it");

@@ -378,7 +378,7 @@ void DrawTestBody(int maxStep)
 
 namespace {
 
-constexpr int kSwitches = 8;
+constexpr int kSwitches = 9;
 constexpr float kNewsSide = 40, kNewsTop = 0.46f, kNewsW = 640, kNewsEach = 50, kNewsRow = 46; // the messages: at the right under the map; the game's own pickups are at the left
 constexpr float kTrackEnd = 0.84f, kEndGap = 51.5f, kStartInset = 1.3f; // the native slider's track (DrawRows)
 OptionRow g_panelRows[kSwitches], g_rarityRow;
@@ -432,7 +432,7 @@ uint32_t ReadTextFormat()
 void PanelInit()
 {
     using lang::Str;
-    static constexpr Str kNames[kSwitches] = {Str::RowMine, Str::RowItems, Str::RowCorpses, Str::RowHarvest, Str::RowBosses, Str::RowBases, Str::RowSalvage, Str::RowChests};
+    static constexpr Str kNames[kSwitches] = {Str::RowMine, Str::RowItems, Str::RowCorpses, Str::RowHarvest, Str::RowBosses, Str::RowBases, Str::RowSalvage, Str::RowChests, Str::RowBreak};
     for (int i = 0; i < kSwitches; ++i) g_panelRows[i].Init(lang::T(kNames[i]), lang::T(Str::Off), lang::T(Str::On));
     // the two limits belong to the switch above them: their names stand further in (the row places the text itself)
     static const std::string inset = "     ", rarityName = inset + lang::T(Str::RowRarity), levelName = inset + lang::T(Str::RowLevel);
@@ -781,7 +781,7 @@ int g_padRow = 0;
 bool g_padShown = false;
 
 // The page. All of it is the player's own.
-enum RowId { kMineRow, kRadiusRow, kLooseRow, kCorpsesRow, kChestsRow, kHarvestRow, kBossesRow, kBasesRow, kSalvageRow, kRarityRow, kLevelRow, kItemsRow, kRowCount };
+enum RowId { kMineRow, kRadiusRow, kLooseRow, kCorpsesRow, kChestsRow, kBreakRow, kHarvestRow, kBossesRow, kBasesRow, kSalvageRow, kRarityRow, kLevelRow, kItemsRow, kRowCount };
 int g_explained = kMineRow;   // the row the pane beside the page is about: the last one pointed at
 ULONGLONG g_aloneUntil = 0;   // the radius was just changed with the controller
 
@@ -799,7 +799,7 @@ void Explain(int row, const View& v, float x, float y, float w, float h)
     using lang::T;
     struct About { Str name, help; };
     static constexpr About kAbout[kRowCount] = {
-        {Str::RowMine, Str::HelpMine}, {Str::RowRadius, Str::HelpRadius}, {Str::RowItems, Str::HelpLoose}, {Str::RowCorpses, Str::HelpCorpses}, {Str::RowChests, Str::HelpChests},
+        {Str::RowMine, Str::HelpMine}, {Str::RowRadius, Str::HelpRadius}, {Str::RowItems, Str::HelpLoose}, {Str::RowCorpses, Str::HelpCorpses}, {Str::RowChests, Str::HelpChests}, {Str::RowBreak, Str::HelpBreak},
         {Str::RowHarvest, Str::HelpHarvest}, {Str::RowBosses, Str::HelpBosses}, {Str::RowBases, Str::HelpBases}, {Str::RowSalvage, Str::HelpSalvage},
         {Str::RowRarity, Str::HelpRarity}, {Str::RowLevel, Str::HelpLevel}, {Str::ItemsButton, Str::HelpItems}};
     constexpr float kPad = 70, kEach = 34; // clear of the frame's corners
@@ -823,7 +823,7 @@ void Explain(int row, const View& v, float x, float y, float w, float h)
         const float cap = draw::KeyCap(left, at, *v.quick);
         paragraph(T(Str::QuickTip), kBody, cap + 14);
     }
-    // from the bottom up: the values, a line, and what is wrong if the server's Auto Loot is an old one
+    // from the bottom up: the values, a line, and what is wrong: no answer yet, or the server's Auto Loot is an old one
     const bool values = row != kItemsRow;
     float foot = y + h - 62 - (values ? 2 * 42.0f : 0.0f);
     if (values) {
@@ -838,6 +838,7 @@ void Explain(int row, const View& v, float x, float y, float w, float h)
         case kLooseRow: now = onOff(v.items), first = onOff(usual.on[filters::kLoose]); break;
         case kCorpsesRow: now = onOff(v.corpses), first = onOff(usual.on[filters::kCorpses]); break;
         case kChestsRow: now = onOff(v.chests), first = onOff(usual.on[filters::kChests]); break;
+        case kBreakRow: now = onOff(v.smash), first = onOff(usual.on[filters::kBreak]); break;
         case kHarvestRow: now = onOff(v.harvestables), first = onOff(usual.on[filters::kHarvestables]); break;
         case kBossesRow: now = onOff(v.bosses), first = onOff(usual.on[filters::kBosses]); break;
         case kBasesRow: now = onOff(v.bases), first = onOff(usual.on[filters::kBases]); break;
@@ -853,8 +854,8 @@ void Explain(int row, const View& v, float x, float y, float w, float h)
         foot -= 20;
         draw::Rect(left, foot, width, 1, kRule);
     }
-    if (!v.oldSettings) return;
-    const char* note = T(Str::OldSettings);
+    const char* note = v.status && *v.status ? v.status : v.oldSettings ? T(Str::OldSettings) : nullptr;
+    if (!note) return;
     const float tall = kEach * wrap::Lines(note, width, [](const std::string&) {});
     if (foot - 14 - tall < at + 10) return; // no room left for it
     at = foot - 14 - tall;
@@ -869,18 +870,19 @@ void DrawRows(const View& v, Changes& c, const float rootRect[4])
     // The game's own rows are 67 tall whatever box they get (measured in game). Closer together they lie over each other: two
     // light up at once, and the upper one takes the lower one's clicks.
     constexpr float kInner = 610, kPadX = 46, kWidth = kInner + 2 * kPadX, kRow = 67, kGap = 2;
-    constexpr float kTop = 104, kNote = 34, kFoot = 48, kText = 50; // kText: a number's or the stone button's own box
+    constexpr float kFrame = 32; // around it: nothing of the frame is drawn there
+    constexpr float kTop = 104, kFoot = 48, kText = 50; // kText: a number's or the stone button's own box
     constexpr float kButton = 78, kButtonGap = 10, kButtonDown = 8.6f, kClose = 190, kGroup = 14; // the game's button is taller than its box
     const bool itemsPage = al_layout::A.picker, salvageRows = v.salvageKnown;
     int rows[kRowCount], count = 0;
     for (int i = 0; i < kRowCount; ++i)
-        if (i == kChestsRow ? v.chestsKnown : (i != kSalvageRow && i != kRarityRow && i != kLevelRow) || salvageRows) rows[count++] = i;
-    const float height = kTop + count * (kRow + kGap) + kButton + kButtonGap - kRow + (salvageRows ? 2 * kGroup : 0) + kNote + kFoot;
+        if (i == kChestsRow ? v.chestsKnown : i == kBreakRow ? v.smashKnown : (i != kSalvageRow && i != kRarityRow && i != kLevelRow) || salvageRows) rows[count++] = i;
+    const float height = kTop + count * (kRow + kGap) + kButton + kButtonGap - kRow + (salvageRows ? 2 * kGroup : 0) + kFoot;
     Widget anchor;
     g_begin(anchor.raw, 0);
     if (!anchor.Handle())
         return;
-    const float x = fmaxf(24.0f, (rootWidth - rootRect[3] * 21.0f / 9.0f) * 0.5f + 24.0f), panelY = fmaxf(8.0f, (rootRect[3] - height) * 0.5f);
+    const float x = fmaxf(24.0f, (rootWidth - rootRect[3] * 21.0f / 9.0f) * 0.5f + 24.0f), panelY = fmaxf(8.0f - kFrame, (rootRect[3] - height) * 0.5f); // all 13 rows fit a 16:9 screen's 1080
     *reinterpret_cast<uint64_t*>(anchor.Handle() + 0x70) = Pack(x, panelY);
     // One pointer for all rows and all passes of the frame (frame.h).
     const frame::MouseState& mouse = frame::Mouse();
@@ -1003,6 +1005,7 @@ void DrawRows(const View& v, Changes& c, const float rootRect[4])
         case kLooseRow: onOff(g_panelRows[1], 1, v.items, editable); break;
         case kCorpsesRow: onOff(g_panelRows[2], 2, v.corpses, editable); break;
         case kChestsRow: onOff(g_panelRows[7], 7, v.chests, v.known); break;
+        case kBreakRow: onOff(g_panelRows[8], 8, v.smash, v.known); break;
         case kHarvestRow: onOff(g_panelRows[3], 3, v.harvestables, editable); break;
         case kBossesRow: onOff(g_panelRows[4], 4, v.bosses, editable && v.lists); break;
         case kBasesRow: onOff(g_panelRows[5], 5, v.bases, editable && v.lists); break;
@@ -1044,9 +1047,9 @@ void DrawRows(const View& v, Changes& c, const float rootRect[4])
         g_clickHandled = false;
     g_explained = g_dragged != kNoRow ? g_dragged : g_padShown ? rows[g_padRow] : pointed >= 0 ? pointed : g_explained;
     if (!alone) {
-        draw::Say(kPadX, y + 4, kInner, 28, v.status ? v.status : "", draw::Centre, 0.75f);
         const float side = fminf(rootWidth - x - kWidth - 12 - 24, 560);
         if (side >= 420) Explain(g_explained, v, kWidth + 12, 0, side, height);
+        else draw::Say(kPadX, y + 4, kInner, 28, v.status ? v.status : "", draw::Centre, 0.75f); // no room beside the page
     }
     g_leftWasDown = down;
     g_end(anchor.raw);

@@ -1,0 +1,4 @@
+New: Smash Objects breaks barrels, crates, jars, sacks and furniture within your radius and picks up what falls out, if your list and your limits want it. Off at first. Suggested by FWSWBN and hynotes.
+Nothing in a base or within 2 meters of one is ever smashed, abandoned bases included.
+Kiln: drag the limit slider all the way to the left for no limit. Reported by FWSWBN.
+The messages in the settings window now appear on the right, beside the settings.

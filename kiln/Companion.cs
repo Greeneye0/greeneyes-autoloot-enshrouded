@@ -21,6 +21,9 @@ public sealed class LootingOptions
     [Comment("Open the chests within your radius and take what your item list and limits allow. The rest stays inside. Trapped chests are opened too, which sets off the trap. One that needs a lockpick is opened if you carry one, which uses it up. Other locked chests and your own storage stay shut.")]
     [PreviewImage("previews/chests.png")]
     public bool WorldChests { get; set; } = false;
+    [Comment("Smash barrels, crates, jars and furniture within your radius and pick up what falls out, if your item list and limits allow it. Nothing in or near a base is touched, not even an abandoned one. Whatever a chest or something else you can use stands on stays whole.")]
+    [PreviewImage("previews/smash.png")]
+    public bool SmashObjects { get; set; } = false;
     [Comment("Gather plants and crops you walk past. Crops are only taken when fully grown. Wasp nests are broken open for their honey and wax.")]
     [PreviewImage("previews/harvestables.png")]
     public bool Harvestables { get; set; } = false;
@@ -37,9 +40,9 @@ public sealed class LootingOptions
 
 public sealed class LimitsOptions
 {
-    [Comment("Leave an item once you have this many, in your backpack and all bases together. Default: 1000 of each item. 100000 is no limit. Not for runes and other currency. Single items: under Items and Limits below.")]
+    [Comment("Leave an item once you have this many, in your backpack and all bases together. Default: 1000 of each item. 0, all the way left, means no limit. For more than 5000, type the number. Not for runes and other currency. Single items: under Items and Limits below.")]
     [PreviewImage("previews/limits.png")]
-    [Range(50, 5000, 50, SoftMin = true, SoftMax = true)] public int YourLimit { get; set; } = 1000;
+    [Range(0, 5000, 50, SoftMax = true)] public int YourLimit { get; set; } = 1000;
 }
 
 public sealed class SalvageOptions
@@ -79,12 +82,13 @@ new(s=>s.Enabled?1:0,(s,v)=>s.Enabled=v!=0,0,1),
         new(s=>s.Looting.Harvestables?1:0,(s,v)=>s.Looting.Harvestables=v!=0,0,1),
         new(s=>s.Looting.BossesAndElites?1:0,(s,v)=>s.Looting.BossesAndElites=v!=0,0,1),
         new(s=>s.Looting.InsideBases?1:0,(s,v)=>s.Looting.InsideBases=v!=0,0,1),
-        new(s=>s.Limits.YourLimit,(s,v)=>s.Limits.YourLimit=v,1,100000),
+        new(s=>s.Limits.YourLimit<=0?100000:s.Limits.YourLimit,(s,v)=>s.Limits.YourLimit=v>=100000?0:v,1,100000),
         new(s=>s.Salvage.SalvageGear?1:0,(s,v)=>s.Salvage.SalvageGear=v!=0,0,1),
         new(s=>(int)s.Salvage.HighestRarity,(s,v)=>s.Salvage.HighestRarity=(SalvageRarityMode)v,0,4),
         new(s=>s.Salvage.HighestItemLevel,(s,v)=>s.Salvage.HighestItemLevel=v,0,255),
         new(s=>s.Looting.WorldChests?1:0,(s,v)=>s.Looting.WorldChests=v!=0,0,1),
-        new(s=>s.Looting.LowestGearLevel,(s,v)=>s.Looting.LowestGearLevel=v,0,255)
+        new(s=>s.Looting.LowestGearLevel,(s,v)=>s.Looting.LowestGearLevel=v,0,255),
+        new(s=>s.Looting.SmashObjects?1:0,(s,v)=>s.Looting.SmashObjects=v!=0,0,1)
     };
     internal static readonly (string id,string label)[] Actions = {
 ("Open","Open the settings window"),

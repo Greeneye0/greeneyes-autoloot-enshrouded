@@ -32,6 +32,7 @@ bool Counting(const void* world);
 struct Bases {
     struct Zone {
         float lo[3], hi[3];
+        bool abandoned = false; // its altar is still there, but it no longer is anybody's base
     };
     Counts items;           // in all storage chests
     std::vector<Zone> zones; // the building zones
@@ -44,10 +45,27 @@ struct Bases {
     bool Inside(float x, float y, float z) const
     {
         for (const Zone& b : zones)
-            if (x >= b.lo[0] && x <= b.hi[0] && y >= b.lo[1] && y <= b.hi[1] && z >= b.lo[2] && z <= b.hi[2]) return true;
+            if (!b.abandoned && x >= b.lo[0] && x <= b.hi[0] && y >= b.lo[1] && y <= b.hi[1] && z >= b.lo[2] && z <= b.hi[2]) return true;
         return false;
     }
 };
+
+// Where nothing may be broken: every building zone there is or was since the world was loaded, in either of a host's two
+// worlds. Abandoned ones count, and so does one whose altar was taken away a moment ago: what stands there may be somebody's.
+struct Keep {
+    bool known = false; // the zones have been looked for often enough to be sure of them; until then nothing may be broken
+    std::vector<Bases::Zone> zones;
+    bool Near(const float at[3], float margin) const
+    {
+        for (const Bases::Zone& b : zones) {
+            bool in = true;
+            for (int i = 0; i < 3 && in; ++i) in = at[i] >= b.lo[i] - margin && at[i] <= b.hi[i] + margin;
+            if (in) return true;
+        }
+        return false;
+    }
+};
+Keep KeepOut(const void* world);
 // The last finished walk; null until the first one is done.
 std::shared_ptr<const Bases> AllBases();
 

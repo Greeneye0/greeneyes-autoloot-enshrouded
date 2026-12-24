@@ -1,15 +1,15 @@
 """Listing images for Greeneye's Autoloot, in the look of the other mods' (Georgia, gold boxes, dashed arrows).
-Raw shots (2560 x 1600, taken in the game): _release/auto-loot-1.2.0/images/raw. Usage: python tools/make_nexus_images.py"""
+Raw shots (2560 x 1600, taken in the game): _release/auto-loot-1.3.0/images/raw. Usage: python tools/make_nexus_images.py"""
 import os
 from PIL import Image, ImageDraw, ImageEnhance, ImageFilter
 
 MAP = "C:/mods/enshrouded/UnlockMapMarkers/tools/make_nexus_images.py"
 src = open(MAP, encoding="utf-8").read()
 exec(src[: src.index("# 00 header banner")].replace('"bottom": (x + w / 2, y + h)}', '"bottom": (x + w / 2, y + h), "top": (x + w / 2, y)}'))  # GOLD, HOT, TXT, font, callout, ring
-OUT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "../../_release/auto-loot-1.2.0/images/").replace("\\", "/")
+OUT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "../../_release/auto-loot-1.3.0/images/").replace("\\", "/")
 RAW = OUT + "raw/"
 ITEMS = (256, 132, 2304, 1468)    # the item window with its corners
-SETTINGS = (48, 96, 1712, 1500)   # the settings and the explanation beside them
+SETTINGS = (48, 72, 1712, 1530)   # the settings and the explanation beside them
 
 
 def raw(name):
@@ -62,15 +62,16 @@ callout(im, 60, 1080, "GREENEYE'S AUTOLOOT", "Any radius from 1 to 50 meters", s
 finish(im, "01-radius-ring.jpg")
 
 # 02 the settings ---------------------------------------------------------------------------------
-im, p = stage("settings-harvestables", SETTINGS, (2400, 1660), (720, 215), 1640)
+im, p = stage("settings-smash", SETTINGS, (2400, 1660), (740, 215), 1600)
 heading(im, "GREENEYE'S AUTOLOOT", "Walk past it, and it's in your bag")
 W = 640
-callout(im, 40, 400, "Set your radius", "a ring on the ground shows it", target=p(125, 366), size=42, width=W)
-callout(im, 40, 680, "Choose what it takes", "loot, corpses, chests, plants", target=p(125, 645), size=42, width=W)
-callout(im, 40, 1130, "Salvage gear as you loot", "up to the rarity and level you set", target=p(112, 1125), size=42, width=W)
-callout(im, 40, 1390, "Your own item list", "what to skip, how many to keep", target=p(108, 1342), size=42, width=W)
-x, y = p(1072, 800)
-callout(im, x, y, "Every setting is explained", "with what it is set to at first", size=38, width=560, target=(x + 280, p(0, 620)[1]), anchor_side="top")
+callout(im, 40, 380, "Set your radius", "a ring on the ground shows it", target=p(125, 343), size=42, width=W)
+callout(im, 40, 590, "Choose what it takes", "loot, corpses, chests, plants", target=p(125, 528), size=42, width=W)
+callout(im, 40, 800, "Smash barrels and crates", "never in or near a base", target=p(125, 712), size=42, width=W)
+callout(im, 40, 1160, "Salvage gear as you loot", "up to the rarity and level you set", target=p(125, 1098), size=42, width=W)
+callout(im, 40, 1440, "Your own item list", "what to skip, how many to keep", target=p(100, 1410), size=42, width=W)
+x, y = p(1072, 850)
+callout(im, x, y, "Every setting is explained", "with what it is set to at first", size=38, width=560, target=(x + 280, p(0, 650)[1]), anchor_side="top")
 finish(im, "02-settings.jpg")
 
 # 03 items and limits, simple ---------------------------------------------------------------------
@@ -96,19 +97,54 @@ im, p = stage("items-advanced-limit", ITEMS, (2400, 1620), (170, 200), 2060, win
 heading(im, "At the limit? It stays on the ground", "One list shows everything you already have enough of")
 finish(im, "05-at-the-limit.jpg")
 
-# 06 chests, plants and salvage in the mod's own words --------------------------------------------
-im = ImageEnhance.Brightness(raw("settings-chests").resize((2400, 1180)).filter(ImageFilter.GaussianBlur(38))).enhance(0.38).convert("RGBA")
-heading(im, "Chests, plants and old gear", "All three are off until you switch them on")
-for i, shot in enumerate(("settings-chests", "settings-harvestables", "settings-salvage")):
-    pane = raw(shot).crop((1046, 160, 1668, 780))
-    w = 736
+# 06 what is off at first, in the mod's own words ---------------------------------------------------
+im = ImageEnhance.Brightness(raw("settings-chests").resize((2400, 2020)).filter(ImageFilter.GaussianBlur(38))).enhance(0.38).convert("RGBA")
+heading(im, "Barrels, chests, plants and old gear", "All four are off until you switch them on")
+for i, shot in enumerate(("settings-smash", "settings-chests", "settings-harvestables", "settings-salvage")):
+    low = i > 1
+    pane = raw(shot).crop((1046, 140, 1668, 560 if low else 670))
+    w = 1120
     pane = pane.resize((w, round(pane.height * w / pane.width)), Image.LANCZOS)
-    x = 60 + i * (w + 36)
-    im.paste(pane, (x, 330))
-    ring(im, (x - 4, 326, x + w + 4, 334 + pane.height))
+    x, y = 60 + i % 2 * (w + 40), 1198 if low else 200
+    im.paste(pane, (x, y))
+    ring(im, (x - 4, y - 4, x + w + 4, y + 4 + pane.height))
 finish(im, "06-chests-plants-salvage.jpg")
 
 # 07 Kiln -----------------------------------------------------------------------------------------
 im, p = stage("kiln-settings", (90, 200, 2466, 1440), (2400, 1480), (60, 195), 2280)
 heading(im, "Works with Kiln, and without it", "The same settings in Kiln's menu, with a picture for each")
 finish(im, "07-kiln.jpg")
+
+# 08 the preview card of 1.3.0 --------------------------------------------------------------------
+# art/smash-icons.png: barrel, crate, string, spike and logs side by side, the game's own item pictures
+im = ImageEnhance.Brightness(raw("settings-smash").resize((2400, 1500)).filter(ImageFilter.GaussianBlur(38))).enhance(0.38).convert("RGBA")
+heading(im, "GREENEYE'S AUTOLOOT 1.3.0", "New: Smash Objects breaks barrels, crates, jars and furniture, and picks up what falls out")
+strip = Image.open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "../art/smash-icons.png")).convert("RGBA")
+icons = [strip.crop((i * strip.height, 0, (i + 1) * strip.height, strip.height)) for i in range(5)]
+
+
+def put(icon, cx, cy, size):
+    icon = icon.crop(icon.getbbox())
+    k = size / max(icon.size)
+    icon = icon.resize((round(icon.width * k), round(icon.height * k)), Image.LANCZOS)
+    at = (round(cx - icon.width / 2), round(cy - icon.height / 2))
+    shade = Image.new("RGBA", im.size, (0, 0, 0, 0))
+    shade.paste((0, 0, 0, 170), (at[0] + 10, at[1] + 14), icon.getchannel("A"))
+    im.alpha_composite(shade.filter(ImageFilter.GaussianBlur(12)))
+    im.alpha_composite(icon, at)
+
+
+put(icons[1], 480, 600, 420); put(icons[0], 270, 510, 420)
+d = ImageDraw.Draw(im)
+d.line((740, 550, 890, 550), fill=GOLD + (255,), width=20)
+d.polygon(((880, 500), (880, 600), (960, 550)), fill=GOLD + (255,))
+put(icons[4], 1150, 520, 330); put(icons[2], 1410, 600, 230)
+for i, (title, text) in enumerate((("Your base is safe", "nothing in or right next to a base breaks, not even an abandoned one"),
+                                   ("Only what you want", "your item list and your limits decide what is worth smashing"),
+                                   ("Off at first", "Shift+L > Smash Objects, or /loot smash on"))):
+    callout(im, 90, 900 + i * 180, title, text, size=54, width=1470)
+cut = raw("settings-smash").crop((990, 72, 1716, 1530))
+w = 620
+cut = cut.resize((w, round(cut.height * w / cut.width)), Image.LANCZOS)
+im.paste(cut, (2400 - w - 130, 215))
+finish(im, "00-new-in-1.3.0.jpg")

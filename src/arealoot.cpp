@@ -36,6 +36,8 @@
 #include "greeneye.h"
 #include "arealoot.h"
 #include "boss_corpses.h"
+#include "break_rule.h"
+#include "breakables.h"
 #include "chat.h"
 #include "ecs.h"
 #include "crop_rule.h"
@@ -85,14 +87,21 @@ KnowledgeOpsFn g_knowledgeOps = nullptr;
 
 uint32_t U32(const uint8_t* at) { return *reinterpret_cast<const uint32_t*>(at); }
 
-// An interaction event for the server's systems, all else in it 0. Null: the queue is full.
-uint8_t* NewEvent(uint64_t* ctx, uint32_t type, const al_layout::Event& e, uint32_t guest, uint32_t host, uint32_t offer)
+// An event for the server's systems, all in it 0. Null: the queue is full.
+uint8_t* EmptyEvent(uint64_t* ctx, uint32_t type, uint64_t size)
 {
     auto writer = reinterpret_cast<uint8_t*>(ctx[A.ctxWriter]);
-    uint8_t* at = g_allocEvent(*reinterpret_cast<void**>(writer + A.writerQueue), type, static_cast<uint32_t>(e.size),
+    uint8_t* at = g_allocEvent(*reinterpret_cast<void**>(writer + A.writerQueue), type, static_cast<uint32_t>(size),
                                *reinterpret_cast<uint16_t*>(writer + A.writerFlags));
+    if (at) memset(at + 8, 0, size - 8); // (its first 8 bytes are the game's)
+    return at;
+}
+
+// An interaction event.
+uint8_t* NewEvent(uint64_t* ctx, uint32_t type, const al_layout::Event& e, uint32_t guest, uint32_t host, uint32_t offer)
+{
+    uint8_t* at = EmptyEvent(ctx, type, e.size);
     if (!at) return nullptr;
-    memset(at + 8, 0, e.size - 8); // (its first 8 bytes are the game's)
     *reinterpret_cast<uint32_t*>(at + e.guest) = guest;
     *reinterpret_cast<uint32_t*>(at + e.host) = host;
     *reinterpret_cast<uint32_t*>(at + e.offer) = offer;
@@ -961,24 +970,72 @@ StuckPickups g_stuckPickups;
 std::mutex g_stuckLock;
 std::atomic<uint32_t> g_stuckTaken{0};
 
+// The entities of a kind in the box around a point, the nearest first.
+template <size_t N> int Around(uint64_t* ctx, const float* at, float r, uint32_t type, uint8_t (&rows)[N][16])
+{
+    alignas(16) float box[8] = {at[0] - r, at[1] - r, at[2] - r, 0, at[0] + r, at[1] + r, at[2] + r, 0};
+    QueryList list{rows[0], 0, N, nullptr, 0};
+    g_spatialQuery(reinterpret_cast<void*>(ctx[0]), &list, reinterpret_cast<void*>(ctx[A.ctxIndex]), box, type, 0);
+    return static_cast<int>(std::min<uint64_t>(list.count, N));
+}
+uint32_t EntityIn(const uint8_t* row)
+{
+    uint32_t e;
+    memcpy(&e, row, 4);
+    return e;
+}
+
 // Nests this mod broke open a moment ago: what fell out of them is taken like a plant's yield, seen or not. Left to the
 // game's pass it would lie out of sight, and be gone after the next start (it is not saved).
-struct Broken { uint32_t player; const GatherTemplate* nest; float at[3]; ULONGLONG when; };
-Broken g_broken[16];
+// The same for a barrel, a crate or furniture it smashed. What falls out of those can be anything, so there it goes by what
+// was not lying there before.
+struct Broken {
+    uint32_t player;
+    const GatherTemplate* nest; // null: something smashed
+    float at[3];
+    ULONGLONG when, next;
+    uint32_t lay[32];
+    int laying;
+    ULONGLONG left; // of a smashed thing's: when something wanted was last seen there (the game's search misses a piece at times)
+    bool LayThere(uint32_t entity) const { return std::find(lay, lay + laying, entity) != lay + laying; }
+};
+Broken g_broken[48];
 std::mutex g_brokenLock;
 constexpr ULONGLONG kBrokenMs = 5000;
+constexpr ULONGLONG kStillThereMs = 1500;
+constexpr ULONGLONG kBrokenLookMs = 200; // between two looks at what a smashed thing left
 constexpr float kBrokenReach = 4.0f; // they fall a little before they are taken
+struct Full { uint32_t player, bags; }; // what fell out stayed there with these bags: they are full, so nothing more is smashed
+Full g_full[16];                        // (0: a free slot)
 
 const GatherTemplate* Gather(const uint8_t* guid);
+
+void Remember(const Broken& b)
+{
+    std::lock_guard<std::mutex> lock(g_brokenLock);
+    Broken* oldest = &g_broken[0];
+    for (Broken& each : g_broken)
+        if (each.when < oldest->when) oldest = &each;
+    *oldest = b;
+}
 
 void RememberBroken(uint32_t player, const GatherTemplate* nest, const int64_t* at)
 {
     if (!nest || !at) return;
-    std::lock_guard<std::mutex> lock(g_brokenLock);
-    Broken* oldest = &g_broken[0];
-    for (Broken& b : g_broken)
-        if (b.when < oldest->when) oldest = &b;
-    *oldest = {player, nest, {at[0] * 2.3283064e-10f, at[1] * 2.3283064e-10f, at[2] * 2.3283064e-10f}, GetTickCount64()};
+    Broken b{player, nest, {at[0] * 2.3283064e-10f, at[1] * 2.3283064e-10f, at[2] * 2.3283064e-10f}};
+    b.when = GetTickCount64();
+    Remember(b);
+}
+
+// Under g_brokenLock. The slot of a player, or a free one (null: neither).
+Full* FullOf(uint32_t player)
+{
+    Full* free = nullptr;
+    for (Full& f : g_full) {
+        if (f.player == player) return &f;
+        if (!f.player) free = &f;
+    }
+    return free;
 }
 
 #ifdef AL_DEV
@@ -986,8 +1043,9 @@ float g_testNest[3]; // "/loot salvage test nest <x> <y> <z>": as if a wasp nest
 std::atomic<bool> g_testNestSet{false};
 #endif
 
-// The loose items around a point that the game's pass doesn't take: the ones stuck at the player's feet, or a nest's own.
-void TakePickups(uint64_t* ctx, const Judge& judge, uint32_t player, const float* at, float r, const GatherTemplate* nest);
+// The loose items around a point that the game's pass doesn't take: the ones stuck at the player's feet, or what fell out of
+// something broken. How many of them are wanted.
+int TakePickups(uint64_t* ctx, const Judge& judge, uint32_t player, const float* at, float r, const Broken* from);
 
 void TakeStuckPickups(uint64_t* ctx, const Judge& judge, bool stuck)
 {
@@ -1012,19 +1070,54 @@ void TakeStuckPickups(uint64_t* ctx, const Judge& judge, bool stuck)
         RememberBroken(player, Gather(wasps), at);
     }
 #endif
-    Broken mine[16];
-    int n = 0;
+    static thread_local Broken mine[std::size(g_broken)];
+    int slot[std::size(g_broken)], n = 0;
+    const uint32_t bags = judge.bag ? judge.bag->sum : 0;
     {
         std::lock_guard<std::mutex> lock(g_brokenLock);
         const ULONGLONG now = GetTickCount64();
-        for (const Broken& b : g_broken)
-            if (b.nest && b.player == player && now - b.when < kBrokenMs) mine[n++] = b;
+        for (int i = 0; i < static_cast<int>(std::size(g_broken)); ++i) {
+            Broken& b = g_broken[i];
+            if (b.player != player) continue;
+            if (now - b.when >= kBrokenMs) {
+                if (b.left && now - b.left < kStillThereMs)
+                    if (Full* f = FullOf(player)) *f = {player, bags};
+                b = {};
+            } else if (now >= b.next) {
+                if (!b.nest) b.next = now + kBrokenLookMs;
+                mine[n] = b, slot[n++] = i;
+            }
+        }
     }
-    for (int i = 0; i < n; ++i) TakePickups(ctx, judge, player, mine[i].at, kBrokenReach, mine[i].nest);
+    for (int i = 0; i < n; ++i) {
+#ifdef AL_DEV
+        if (!mine[i].nest) { // everything that lies there and didn't before
+            static thread_local uint8_t rows[64][16];
+            const int found = Around(ctx, mine[i].at, kBrokenReach, A.pickupType, rows);
+            Log("smash: look after %llu ms finds %d", GetTickCount64() - mine[i].when, found);
+            for (int k = 0; k < found; ++k) {
+                const uint32_t e = EntityIn(rows[k]);
+                const uint32_t item = LooseItem(ctx, e);
+                const uint8_t* offer = Component(ctx, e, kInteractionRuntime);
+                const uint8_t* place = Component(ctx, e, kCurrentTransform);
+                const uint8_t* fixed = Component(ctx, e, kStaticTransform);
+                int64_t p[3]{}, q[3]{};
+                if (place) memcpy(p, place, sizeof(p));
+                if (fixed) memcpy(q, fixed, sizeof(q));
+                if (!mine[i].LayThere(e)) Log("smash: %llu ms later e%u lies there: item %u, %s, %s, now %.1f %.1f %.1f, fixed %.1f %.1f %.1f, broken %.1f %.1f %.1f", GetTickCount64() - mine[i].when, e, item, judge.Takes(item, LoosePiece(ctx, e, item)) ? "wanted" : "not wanted",
+                    !offer ? "no offer" : Offered(offer) ? "offered" : "offer off", p[0] * 2.3283064e-10, p[1] * 2.3283064e-10, p[2] * 2.3283064e-10, q[0] * 2.3283064e-10, q[1] * 2.3283064e-10, q[2] * 2.3283064e-10, mine[i].at[0], mine[i].at[1], mine[i].at[2]);
+            }
+        }
+#endif
+        if (TakePickups(ctx, judge, player, mine[i].at, kBrokenReach, &mine[i]) == 0 || mine[i].nest) continue;
+        std::lock_guard<std::mutex> lock(g_brokenLock);
+        if (Broken& b = g_broken[slot[i]]; b.player == player && b.when == mine[i].when) b.left = GetTickCount64();
+    }
 }
 
-void TakePickups(uint64_t* ctx, const Judge& judge, uint32_t player, const float* at, float r, const GatherTemplate* nest)
+int TakePickups(uint64_t* ctx, const Judge& judge, uint32_t player, const float* at, float r, const Broken* from)
 {
+    int wanted = 0;
     auto world = reinterpret_cast<void*>(ctx[0]);
     const float x = at[0], y = at[1], z = at[2];
     alignas(16) float box[8] = {x - r, y - r, z - r, 0, x + r, y + r, z + r, 0};
@@ -1052,10 +1145,13 @@ void TakePickups(uint64_t* ctx, const Judge& judge, uint32_t player, const float
         if (verb != kLootVerb)
             continue;
         const uint32_t item = LooseItem(ctx, entity);
-        if (nest) {
-            const uint32_t* yields = kGatherYields + nest->first;
-            if (std::find(yields, yields + nest->yields, item) == yields + nest->yields)
+        if (from && from->nest) {
+            const uint32_t* yields = kGatherYields + from->nest->first;
+            if (std::find(yields, yields + from->nest->yields, item) == yields + from->nest->yields)
                 continue; // something else that lies there
+        } else if (from) {
+            if (from->LayThere(entity))
+                continue;
         } else {
             std::lock_guard<std::mutex> guard(g_stuckLock);
             if (!g_stuckPickups.Seen(entity, now))
@@ -1063,18 +1159,21 @@ void TakePickups(uint64_t* ctx, const Judge& judge, uint32_t player, const float
         }
         if (!judge.Takes(item, LoosePiece(ctx, entity, item)) || AlreadyTaken(ctx, entity))
             continue;
+        ++wanted;
         uint16_t tries = 0;
         if (!Due(entity, 0, judge.bag ? judge.bag->sum : 0, &tries))
             continue;
         if (!LootEvent(ctx, player, entity, U32(offer + A.offerId), true))
-            return;
+            return wanted;
         if (tries == 1) {
-            if (!nest) ++g_stuckTaken;
+            if (!from) ++g_stuckTaken;
             char contents[256];
-            LootContents(ctx, entity, contents, sizeof(contents));
-            LogLootLine(ctx, nest ? "taking from the nest" : "taking stuck pickup", entity, tries, contents);
+            if (from) sprintf_s(contents, "item %u", item);
+            else LootContents(ctx, entity, contents, sizeof(contents));
+            LogLootLine(ctx, !from ? "taking stuck pickup" : from->nest ? "taking from the nest" : "taking what fell out", entity, tries, contents);
         }
     }
+    return wanted;
 }
 
 // --- crops -------------------------------------------------------------------------------------
@@ -1677,6 +1776,309 @@ void LootInteractions(uint64_t* ctx, const std::shared_ptr<const Judge>& judged)
     }
 }
 
+// --- barrels, crates and furniture ------------------------------------------------------------
+//
+// Nothing in the game offers to smash them: only a weapon's hit does, and what then falls out is the work of two of the
+// server's systems that read the hits ("destructible" for the object's material, "spawn_random_loot_on_destroy" for its
+// loot). They go by the target and the flag of a hit that breaks, so the mod reports such a hit, with nobody behind it: no
+// damage, no noise, nobody's weapon wears, no enemy hears of it. The object's own sound and dust come with it, as in the game.
+constexpr uint32_t kHitEvent = Id("keen::ecs::HitEvent");
+constexpr uint32_t kOnSurface = Id("keen::ecs::DynamicAttachToSurface"); // what all of them have, and only the server knows
+constexpr int kBreakAtOnce = 2;       // a scan: they go one after the other
+constexpr int kThings = 256;          // the nearest ones looked at
+constexpr float kBeyond = 3.0f;       // meters: what stands at the edge of the radius may carry something beyond it
+std::atomic<bool> g_breakFaulted{false};
+
+const Breakable* BreakableOf(const uint8_t* guid)
+{
+    auto end = std::end(kBreakables);
+    auto at = std::lower_bound(std::begin(kBreakables), end, guid, [](const Breakable& b, const uint8_t* g) { return memcmp(b.guid, g, 16) < 0; });
+    return at != end && memcmp(at->guid, guid, 16) == 0 ? at : nullptr;
+}
+
+struct Spot { // where a thing stands
+    float at[3], turn[4], scale[3];
+};
+bool SpotOf(uint64_t* ctx, uint32_t entity, Spot& s)
+{
+    const uint8_t* t = Component(ctx, entity, kCurrentTransform);
+    if (!t) return false;
+    int64_t p[3];
+    memcpy(p, t, sizeof(p)), memcpy(s.turn, t + A.turn, sizeof(s.turn)), memcpy(s.scale, t + A.scale, sizeof(s.scale));
+    for (int i = 0; i < 3; ++i) s.at[i] = p[i] * 2.3283064e-10f;
+    return true;
+}
+
+// It stands there as the game made it, and can be broken: none of what makes the game's own system pass over it.
+bool Breaks(uint64_t* ctx, uint32_t entity)
+{
+    const uint8_t* record = WorldRecord(ctx, entity);
+    if (!record || !ecs::TemplatePart(record, TypeIndex(ctx, Id("keen::ecs::Destructible")))) return false;
+    for (const uint32_t never : {Id("keen::ecs::DisableDestructible"), Id("keen::ecs::DynamicDissolve"), Id("keen::ecs::DynamicMiningNode"), kInteractionRuntime, kActor})
+        if (Component(ctx, entity, never)) return false;
+    return true;
+}
+
+bool BreakEvent(uint64_t* ctx, uint32_t entity, const Breakable& kind, const breaking::Box& box, const float* me)
+{
+    const uint8_t* place = Component(ctx, entity, kCurrentTransform);
+    if (!place) return true;
+    uint8_t* e = EmptyEvent(ctx, kHitEvent, A.hit.size);
+    if (!e) return false;
+    float middle[3], away[3], length = 0;
+    for (int i = 0; i < 3; ++i) {
+        middle[i] = (box.lo[i] + box.hi[i]) / 2;
+        away[i] = i == 1 ? 0 : middle[i] - me[i]; // it falls apart away from the player
+        length += away[i] * away[i];
+    }
+    length = sqrtf(length);
+    for (float& a : away) a = length > 0.01f ? a / length : 0;
+    memcpy(e + A.hit.transform, place, A.transformSize);
+    memcpy(e + A.hit.volumeLo, box.lo, sizeof(box.lo));
+    memcpy(e + A.hit.volumeHi, box.hi, sizeof(box.hi));
+    memcpy(e + A.hit.position, middle, sizeof(middle));
+    memcpy(e + A.hit.direction, away, sizeof(away));
+    memcpy(e + A.hit.material, &kind.sound, 4);
+    memcpy(e + A.hit.target, &entity, 4);
+    memcpy(e + A.hit.rootTarget, &entity, 4);
+    memcpy(e + A.hit.flags, &A.hit.breaks, 4);
+    e[A.hit.hasVolume] = 1;
+    return true;
+}
+
+struct Smash { // what a look around found
+    breaking::Thing thing[kThings];
+    const Breakable* kind[kThings];
+    uint32_t entity[kThings];
+    float distance[kThings];
+    int n = 0;
+    bool all = false; // (dev) also those that give nothing wanted
+};
+
+void LookForThings(uint64_t* ctx, const Judge& judge, const float* me, float r, Smash& s)
+{
+    static thread_local uint8_t rows[8192][16];
+    static thread_local float offers[2048 * 3];
+    s.n = 0;
+    bool any = false;
+    for (int i = 0, n = Around(ctx, me, r + kBeyond, kOnSurface, rows); i < n && s.n < kThings; ++i) {
+        const uint32_t entity = EntityIn(rows[i]);
+        uint8_t guid[16];
+        const Breakable* kind = TemplateGuid(ctx, entity, guid) ? BreakableOf(guid) : nullptr;
+        Spot spot;
+        if (!kind || !SpotOf(ctx, entity, spot) || !Breaks(ctx, entity)) continue;
+        breaking::Thing& t = s.thing[s.n];
+        t.box = breaking::Stands(kind->lo, kind->hi, spot.at, spot.turn, spot.scale);
+        memcpy(t.at, spot.at, sizeof(t.at));
+        t.wanted = kind->luck || (kind->material && judge.Takes(kind->material));
+        float d2;
+        memcpy(&d2, rows[i] + 4, 4);
+        s.kind[s.n] = kind, s.entity[s.n] = entity, s.distance[s.n] = sqrtf(d2);
+        any |= t.wanted && s.distance[s.n] <= r;
+        ++s.n;
+    }
+    if (!any && !s.all) {
+        s.n = 0;
+        return;
+    }
+    int count = 0;
+    for (int i = 0, n = Around(ctx, me, r + 2 * kBeyond, kInteractionRuntime, rows); i < n && count < 2048; ++i) {
+        Spot spot;
+        if (SpotOf(ctx, EntityIn(rows[i]), spot)) memcpy(offers + 3 * count++, spot.at, sizeof(spot.at));
+    }
+    breaking::Settle(s.thing, s.n, offers, count);
+}
+
+#ifdef AL_DEV
+std::atomic<bool> g_smashAny{false}; // "smashany": also what gives nothing wanted
+std::atomic<int> g_smashFar{0}; // "/loot salvage test smashfar 2": the two nearest things, up to 250 m away, all else as usual
+#endif
+void BreakThings(uint64_t* ctx, const Judge& judge)
+{
+#ifdef AL_DEV
+    const bool test = g_smashFar.load() > 0;
+#else
+    constexpr bool test = false;
+#endif
+    if ((!judge.how.on[filters::kBreak] && !test) || !A.breaking || g_breakFaulted.load() || (judge.rules && !filters::WantsAnything(*judge.rules))) return;
+    auto* world = reinterpret_cast<void*>(ctx[0]);
+    auto pos = reinterpret_cast<const int64_t*>(ctx[A.ctxPosition]);
+    if (!world || !pos || !ctx[A.ctxWriter]) return;
+    uint32_t player = 0;
+    g_entityIdOf(world, &player);
+    if (!player || player >= 1024 || InAction(ctx, player)) return;
+    static thread_local ULONGLONG next[1024]{};
+    const ULONGLONG now = GetTickCount64();
+    if (now < next[player]) return;
+    next[player] = now + 500;
+    if (TypeIndex(ctx, kOnSurface) == 0xffff) return; // (the game's search doesn't ask whether it knows the kind)
+    const uint32_t bags = judge.bag ? judge.bag->sum : 0;
+    {
+        std::lock_guard<std::mutex> lock(g_brokenLock);
+        if (Full* f = FullOf(player); f && f->player) {
+            if (f->bags == bags) return;
+            *f = {};
+        }
+    }
+    const stock::Keep keep = stock::KeepOut(world);
+    if (!keep.known) return;
+    const float me[3] = {pos[0] * 2.3283064e-10f, pos[1] * 2.3283064e-10f, pos[2] * 2.3283064e-10f}, r = test ? 250 : judge.how.Meters();
+    static thread_local Smash s;
+#ifdef AL_DEV
+    s.all = test && g_smashAny.load();
+#endif
+    LookForThings(ctx, judge, me, r, s);
+    for (int i = 0, sent = 0; i < s.n && sent < (test ? 1 : kBreakAtOnce); ++i) {
+        const breaking::Thing& t = s.thing[i];
+#ifdef AL_DEV
+        const bool wanted = t.wanted || (test && g_smashAny.load());
+#else
+        const bool wanted = t.wanted;
+#endif
+        if (!wanted || t.holds || s.distance[i] > r || keep.Near(t.at, breaking::kFromBase)) continue;
+        uint16_t tries = 0;
+        if (!Due(s.entity[i], 0, bags, &tries)) continue;
+        Broken b{player, nullptr, {(t.box.lo[0] + t.box.hi[0]) / 2, t.box.lo[1], (t.box.lo[2] + t.box.hi[2]) / 2}};
+        static thread_local uint8_t rows[std::size(Broken{}.lay)][16];
+        b.laying = Around(ctx, b.at, kBrokenReach, A.pickupType, rows);
+        for (int k = 0; k < b.laying; ++k) b.lay[k] = EntityIn(rows[k]);
+        if (!BreakEvent(ctx, s.entity[i], *s.kind[i], t.box, me)) return;
+        b.when = now;
+        Remember(b);
+        ++sent;
+        next[player] = now + 250; // more of them, or what stood under this one
+        char name[160] = "?";
+        TemplateName(ctx, s.entity[i], name, sizeof(name));
+        LogLootLine(ctx, "smash", s.entity[i], tries, name);
+#ifdef AL_DEV
+        if (test) --g_smashFar;
+        Log("smash: e%u %.1f m away at %.1f %.1f %.1f, %d pickups lay there", s.entity[i], s.distance[i], t.at[0], t.at[1], t.at[2], b.laying);
+#endif
+    }
+}
+
+void BreakThingsGuarded(uint64_t* ctx, const Judge& judge)
+{
+    __try {
+        BreakThings(ctx, judge);
+    } __except (FaultWhere(GetExceptionInformation())) {
+        g_breakFaulted = true;
+        Log("arealoot: smashing faulted (0x%08X%s), switched off for this session", GetExceptionCode(), g_faultWhere);
+    }
+}
+
+#ifdef AL_DEV
+// "/loot salvage test smash": what stands around that could be smashed, and what holds it back. Smashes nothing.
+// "/loot salvage test steady": how often the game's search misses something that is there, over 600 passes.
+std::atomic<int> g_steady{0};
+void Steady(uint64_t* ctx)
+{
+    auto pos = reinterpret_cast<const int64_t*>(ctx[A.ctxPosition]);
+    if (!pos || g_steady.load() <= 0) return;
+    static uint8_t rows[8192][16];
+    static std::map<uint32_t, int> seen[3];
+    static int passes = 0, lowest[3], highest[3];
+    const uint32_t kinds[3] = {kInteractionRuntime, kOnSurface, A.pickupType};
+    const float me[3] = {pos[0] * 2.3283064e-10f, pos[1] * 2.3283064e-10f, pos[2] * 2.3283064e-10f};
+    if (!passes) for (int k = 0; k < 3; ++k) seen[k].clear(), lowest[k] = 1 << 30, highest[k] = 0;
+    ++passes;
+    for (int k = 0; k < 3; ++k) {
+        const int n = Around(ctx, me, 95, kinds[k], rows);
+        lowest[k] = std::min(lowest[k], n), highest[k] = std::max(highest[k], n);
+        for (int i = 0; i < n; ++i) ++seen[k][EntityIn(rows[i])];
+    }
+    if (--g_steady > 0) return;
+    const char* names[3] = {"offers", "standing on something", "loose items"};
+    for (int k = 0; k < 3; ++k) {
+        int still = 0, moving = 0, shown = 0;
+        for (const auto& [e, times] : seen[k]) {
+            if (times == passes || !WorldRecord(ctx, e)) continue;
+            const bool fixed = Component(ctx, e, kStaticTransform) != nullptr;
+            ++(fixed ? still : moving);
+            char name[160] = "?";
+            TemplateName(ctx, e, name, sizeof(name));
+            if (++shown <= 12) Log("steady: %s e%u %s, found %d of %d times%s", names[k], e, name, times, passes, fixed ? ", STANDS STILL" : "");
+        }
+        Log("steady: %s: %zu in all, %d to %d at a time; missed at some time: %d with a fixed place, %d without", names[k], seen[k].size(), lowest[k], highest[k], still, moving);
+    }
+    passes = 0;
+}
+
+std::atomic<int> g_lookAtThings{0}; // passes to go: a host's two worlds each get theirs
+void* g_lookedAt = nullptr;         // the world of the last of them
+void LookAtThings(uint64_t* ctx, const Judge& judge)
+{
+    auto pos = reinterpret_cast<const int64_t*>(ctx[A.ctxPosition]);
+    if (!pos || g_lookAtThings.load() <= 0) return;
+    --g_lookAtThings;
+    if (g_lookedAt == reinterpret_cast<void*>(ctx[0]) && g_lookAtThings.load() < 15) return;
+    g_lookedAt = reinterpret_cast<void*>(ctx[0]);
+    const float me[3] = {pos[0] * 2.3283064e-10f, pos[1] * 2.3283064e-10f, pos[2] * 2.3283064e-10f};
+    static uint8_t rows[16384][16];
+    LARGE_INTEGER from, to, frequency;
+    QueryPerformanceFrequency(&frequency);
+    uint32_t player = 0;
+    g_entityIdOf(reinterpret_cast<void*>(ctx[0]), &player);
+    Entities all;
+    EntitiesOf(reinterpret_cast<void*>(ctx[0]), all);
+    Log("smash: world %p, %u entities, player %u, breaking %s", reinterpret_cast<void*>(ctx[0]), all.count, player, A.breaking ? "there" : "off");
+    const float reach = 250;
+    std::map<uint32_t, int> listed; // the breakable ones by a walk over everything within 50 m
+    std::map<std::string, int> kinds;
+    for (uint64_t slot = 0; slot < all.capacity; ++slot) {
+        if (!all.Used(slot) || !all.records[slot]) continue;
+        uint8_t guid[16];
+        Spot spot;
+        if (!TemplateGuid(ctx, all.ids[slot], guid) || !BreakableOf(guid) || !SpotOf(ctx, all.ids[slot], spot)) continue;
+        const float dx = spot.at[0] - me[0], dy = spot.at[1] - me[1], dz = spot.at[2] - me[2];
+        if (dx * dx + dy * dy + dz * dz > 50 * 50) continue;
+        listed[all.ids[slot]] = 0;
+        std::string has;
+        for (const char* type : {"DynamicAttachToSurface", "StaticCollider", "StaticTransform", "ServerTarget", "OnDestroy", "DynamicOnDestroy", "RandomLootContainer", "RandomLootOnDestroy", "CurrentTransform", "ClientCollider"})
+            if (ecs::ComponentOf(all.records[slot], TypeIndex(ctx, Id((std::string("keen::ecs::") + type).c_str())))) has += std::string(" ") + type;
+        ++kinds[has];
+    }
+    for (const auto& [has, n] : kinds) Log("smash: %d listed things within 50 m have%s", n, has.c_str());
+    for (const char* type : {"DynamicAttachToSurface", "StaticCollider", "RandomLootOnDestroy", "InteractionOfferRuntime"}) {
+        const uint32_t id = Id((std::string("keen::ecs::") + type).c_str());
+        if (TypeIndex(ctx, id) == 0xffff) { Log("smash: %s is not known in this world", type); continue; }
+        QueryPerformanceCounter(&from);
+        const int n = Around(ctx, me, 50, id, rows);
+        QueryPerformanceCounter(&to);
+        int hits = 0;
+        for (int i = 0; i < n; ++i) {
+            hits += listed.count(EntityIn(rows[i])) != 0;
+            if (strcmp(type, "RandomLootOnDestroy") || listed.count(EntityIn(rows[i]))) continue;
+            char name[160] = "?";
+            TemplateName(ctx, EntityIn(rows[i]), name, sizeof(name));
+            Log("smash: has random loot when destroyed, not listed: e%u %s", EntityIn(rows[i]), name);
+        }
+        Log("smash: search by %s: %d in the 50 m box, %d of the %zu listed, %.0f us", type, n, hits, listed.size(), (to.QuadPart - from.QuadPart) * 1e6 / frequency.QuadPart);
+    }
+    const stock::Keep keep = stock::KeepOut(reinterpret_cast<void*>(ctx[0]));
+    Log("smash: bases %s, %zu zones", keep.known ? "known" : "not known yet", keep.zones.size());
+    if (!A.breaking || TypeIndex(ctx, kOnSurface) == 0xffff) return;
+    for (const auto& [entity, unused] : listed) {
+        char name[160] = "?";
+        TemplateName(ctx, entity, name, sizeof(name));
+        if (!Breaks(ctx, entity)) Log("smash: e%u %s is listed but doesn't break as it is", entity, name);
+    }
+    static Smash s;
+    s.all = true;
+    QueryPerformanceCounter(&from);
+    LookForThings(ctx, judge, me, reach, s);
+    QueryPerformanceCounter(&to);
+    Log("smash: looked at %d things in %.0f us", s.n, (to.QuadPart - from.QuadPart) * 1e6 / frequency.QuadPart);
+    for (int i = 0; i < s.n; ++i) {
+        const breaking::Thing& t = s.thing[i];
+        char name[160] = "?";
+        TemplateName(ctx, s.entity[i], name, sizeof(name));
+        Log("smash: %.1f m e%u %s at %.1f %.1f %.1f, box %.1f %.1f %.1f to %.1f %.1f %.1f: %s", s.distance[i], s.entity[i], name, t.at[0], t.at[1], t.at[2], t.box.lo[0], t.box.lo[1],
+            t.box.lo[2], t.box.hi[0], t.box.hi[1], t.box.hi[2], keep.Near(t.at, breaking::kFromBase) ? "IN A BASE" : t.holds ? "carries something" : !t.wanted ? "gives nothing wanted" : "SMASH IT");
+    }
+}
+#endif
+
 // --- per player: who switched auto loot off for themselves -----------------------------------
 //
 // The host's player slots (its chat receiver gets the object they are in): connection handle first (the chat line's), the
@@ -1886,6 +2288,7 @@ void Extras(uint64_t* ctx, const std::shared_ptr<const Judge>* judge)
     __try {
         LootInteractions(ctx, *judge);
         if ((*judge)->how.on[filters::kCorpses]) LootCorpses(ctx, *judge);
+        BreakThingsGuarded(ctx, **judge);
         TakeStuckPickups(ctx, **judge, (*judge)->how.on[filters::kLoose]);
     } __except (FaultWhere(GetExceptionInformation())) {
         g_extrasFaulted = true;
@@ -2007,11 +2410,14 @@ void SystemBody(uint64_t* ctx, char collecting)
     const bool wants = !OptedOut(account) && !Paused(account) && (!A.permissions || (may & A.playerMayEdit)) &&
                        !(hosted && stock::Counting(reinterpret_cast<const void*>(ctx[0]))) && (how.on[filters::kBases] || !InBase(ctx));
     if (hosted) salvage::Tick(ctx, player, account, wants, rules->salvage);
-    if (!wants || !(how.on[filters::kLoose] || how.on[filters::kCorpses] || how.on[filters::kHarvestables] || how.on[filters::kChests])) {
+    if (!wants || !(how.on[filters::kLoose] || how.on[filters::kCorpses] || how.on[filters::kHarvestables] || how.on[filters::kChests] || how.on[filters::kBreak])) {
         RunGame(ctx, collecting, 0);
         return;
     }
     const auto judge = lists::JudgeFor(ctx, account, player);
+#ifdef AL_DEV
+    if (hosted) LookAtThings(ctx, *judge), Steady(ctx);
+#endif
     if (judge->how.on[filters::kLoose]) {
         LogPickupsGuarded(ctx, judge->how.Meters());
         const Pass pass{ctx, judge.get(), collecting != 0};
@@ -2204,7 +2610,7 @@ struct Settings {
     filters::Looting usual;
 };
 Settings g_settings;
-constexpr const char* kIniKeys[filters::kWays] = {"items", "corpses", "harvestables", "bosses", "bases", "chests"}; // as filters::Way
+constexpr const char* kIniKeys[filters::kWays] = {"items", "corpses", "harvestables", "bosses", "bases", "chests", "smashing"}; // as filters::Way
 char g_iniPath[MAX_PATH];
 
 // autoloot.ini in the data folder: next to the exe standalone, greeneye\auto-loot\ under the
@@ -2311,7 +2717,8 @@ std::string Describe(uint64_t sender)
               filters::Meters(how.radius).c_str(), on(filters::kLoose), on(filters::kCorpses),
               how.on[filters::kLoose] && !g_settings.instant ? " (pulled in)" : "");
     std::string s = std::string(buf) + " Harvestables " + on(filters::kHarvestables) + ". Inside bases " + on(filters::kBases) + ". Bosses " +
-                    on(filters::kBosses) + (A.chests ? std::string(". Chests ") + on(filters::kChests) : std::string()) + ". Limit " + limit(filters::kDefaultLimit) + ".";
+                    on(filters::kBosses) + (A.chests ? std::string(". Chests ") + on(filters::kChests) : std::string()) +
+                    (A.breaking ? std::string(". Smashing ") + on(filters::kBreak) : std::string()) + ". Limit " + limit(filters::kDefaultLimit) + ".";
     s += OptedOut(sender) ? " Yours: off." : " Yours: on.";
     if (own->limit != filters::kUnset) s += " Your limit: " + limit(own->limit) + ".";
     if (salvage::Available()) {
@@ -2355,7 +2762,7 @@ std::string Command(const char* args, uint64_t sender)
         return Describe(sender);
     if (!_stricmp(a, "help"))
         return "[Auto Loot] Your own settings: /loot on|off, /loot <1-50> (radius), /loot items on|off, /loot corpses on|off, /loot harvestables on|off, "
-               "/loot chests on|off, /loot bosses on|off, /loot bases on|off, /loot limit <number>|none, /loot salvage on|off, /loot salvage <rarity> <level>, /loot gear <level>|any. "
+               "/loot chests on|off, /loot smash on|off, /loot bosses on|off, /loot bases on|off, /loot limit <number>|none, /loot salvage on|off, /loot salvage <rarity> <level>, /loot gear <level>|any. "
                "Your item list: Shift+L.";
     if (!sender)
         return "[Auto Loot] could not tell who you are; try again in a moment.";
@@ -2392,6 +2799,19 @@ std::string Command(const char* args, uint64_t sender)
             if (!_stricmp(c, "reach")) {
                 g_lookAtReach = true;
                 return "[Auto Loot] measuring; see autoloot.log";
+            }
+            if (!_stricmp(c, "smashfar") || !_stricmp(c, "smashany")) { // "salvage test smashfar <how many>"
+                g_smashAny = !_stricmp(c, "smashany");
+                g_smashFar = std::clamp(atoi(strstr(args, c) + strlen(c)), 1, 10);
+                return "[Auto Loot] smashing the nearest ones; see autoloot.log";
+            }
+            if (!_stricmp(c, "steady")) {
+                g_steady = 600;
+                return "[Auto Loot] watching the search; see autoloot.log";
+            }
+            if (!_stricmp(c, "smash")) {
+                g_lookAtThings = 16;
+                return "[Auto Loot] looking at what could be smashed; see autoloot.log";
             }
             if (!_stricmp(c, "chests")) {
                 g_lookAtChests = true;
@@ -2435,6 +2855,7 @@ std::string Command(const char* args, uint64_t sender)
     else if (is({"bosses", "boss", "elites"})) way = filters::kBosses;
     else if (is({"bases", "base", "home"})) way = filters::kBases;
     else if (is({"chests", "chest", "containers"})) way = filters::kChests;
+    else if (is({"smash", "smashing", "break", "barrels", "furniture"})) way = filters::kBreak;
     if (way < 0)
         return "[Auto Loot] unknown command. /loot help";
     const bool now = filters::With(lists::Of(sender)->choices, lists::Usual()).on[way];

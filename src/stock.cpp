@@ -6,6 +6,7 @@
 // player can build, the magic ones too), or 0x04 on one of the old chests, whose template is named "...Storage...".
 // 0x08 alone are production stations, feeders and showcases; world chests, corpses and lost backpacks have none.
 #include <windows.h>
+#include <algorithm>
 #include <atomic>
 #include <cstring>
 #include <mutex>
@@ -102,8 +103,12 @@ struct Walk {
     uint32_t loggedChests = UINT32_MAX;
     size_t loggedZones = 0;
     ULONGLONG loggedAt = 0;
+    int finished = 0;                    // how many walks over this world came to their end
+    std::vector<Bases::Zone> everyZone;  // of all of them
 };
 Walk g_walks[2];
+constexpr int kSureOfZones = 3;          // walks, about 3 s apart: a world that is still loading may lack an altar at first
+constexpr ULONGLONG kOtherWorldMs = 10000; // not walked for this long: the next world may lie at the same address
 std::mutex g_walkLock;
 std::shared_ptr<const Bases> g_latest;
 std::mutex g_latestLock;
@@ -218,6 +223,7 @@ bool ReadSlice(uint64_t* ctx, uint64_t from, Slice& out)
             if (!all.Used(slot)) continue;
             uint8_t* record = all.records[slot];
             if (!record) continue;
+            if (out.zoneCount == static_cast<int>(std::size(out.zones))) break; // full: this slot is first next time
             if (const uint8_t* setup = ecs::ComponentOf(record, setupType)) {
                 const uint8_t flags = setup[A.inventoryFlags];
                 if (out.pieceCount > Slice::kMax - kLinks * kStacks) break; // full: this slot is first next time
@@ -233,11 +239,11 @@ bool ReadSlice(uint64_t* ctx, uint64_t from, Slice& out)
                                                  Slice::kMax - out.pieceCount);
                 }
             }
-            const uint8_t* base = out.zoneCount < 64 ? ecs::ComponentOf(record, baseType) : nullptr;
-            if (!base || base[A.abandoned]) continue;
+            const uint8_t* base = ecs::ComponentOf(record, baseType);
+            if (!base) continue;
             const uint8_t* shape = ecs::ComponentOf(record, shapeType);
             const uint8_t* transform = ecs::ComponentOf(record, transformType);
-            if (shape && transform && ZoneOf(shape, transform, out.zones[out.zoneCount])) ++out.zoneCount;
+            if (shape && transform && ZoneOf(shape, transform, out.zones[out.zoneCount])) out.zones[out.zoneCount++].abandoned = base[A.abandoned] != 0;
         }
         out.next = slot < capacity ? slot : capacity;
         return true;
@@ -260,6 +266,10 @@ void Publish(Walk& w, ULONGLONG now)
     w.building.reset();
     w.slot = 0;
     w.doneAt = now;
+    ++w.finished;
+    for (const Bases::Zone& z : w.done->zones)
+        if (std::none_of(w.everyZone.begin(), w.everyZone.end(), [&](const Bases::Zone& old) { return !memcmp(old.lo, z.lo, sizeof(z.lo)) && !memcmp(old.hi, z.hi, sizeof(z.hi)); }))
+            w.everyZone.push_back(z);
     // the first look, and later ones that found more or fewer (at most once a minute: a world loads bit by bit)
     if ((w.done->chests != w.loggedChests || w.done->zones.size() != w.loggedZones) &&
         (now - w.loggedAt >= 60000 || (w.loggedChests == 0 && w.done->chests))) {
@@ -290,6 +300,21 @@ std::shared_ptr<const Bases> AllBases()
     return g_latest;
 }
 
+Keep KeepOut(const void* world)
+{
+    Keep keep;
+    if (!A.zones) return keep;
+    std::lock_guard<std::mutex> lock(g_walkLock);
+    const ULONGLONG now = GetTickCount64();
+    for (const Walk& w : g_walks) {
+        if (!w.world || now - w.usedAt > kOtherWorldMs) continue;
+        if (w.finished < kSureOfZones) return Keep{};
+        keep.known |= w.world == world;
+        keep.zones.insert(keep.zones.end(), w.everyZone.begin(), w.everyZone.end());
+    }
+    return keep;
+}
+
 void Step(uint64_t* ctx)
 {
     if (!A.limits || g_faults.load() >= 3 || !A.world) return;
@@ -300,8 +325,8 @@ void Step(uint64_t* ctx)
     Walk* w = nullptr;
     for (Walk& each : g_walks)
         if (each.world == world) w = &each;
-    if (!w) {
-        w = g_walks[0].usedAt <= g_walks[1].usedAt ? &g_walks[0] : &g_walks[1];
+    if (!w || now - w->usedAt > kOtherWorldMs) {
+        if (!w) w = g_walks[0].usedAt <= g_walks[1].usedAt ? &g_walks[0] : &g_walks[1];
         *w = Walk{};
         w->world = world;
         g_first[w - &g_walks[0]].until = now + 20000;

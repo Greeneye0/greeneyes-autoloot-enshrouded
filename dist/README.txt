@@ -1,4 +1,4 @@
-GREENEYE'S AUTOLOOT  -  Enshrouded mod, version 1.2.0
+GREENEYE'S AUTOLOOT  -  Enshrouded mod, version 1.3.0
 ================================================================================
 
 Picks up loot around you on its own: loose drops, the loot on enemy corpses and, if you want,
@@ -68,6 +68,7 @@ admin. Point at a setting and the right side says what it does, how it is set an
 - Loose Loot: items lying on the ground.
 - Corpses: searches defeated enemies as pressing E does, special items included.
 - World Chests: opens chests in the world. Off at first. See CHESTS below.
+- Smash Objects: breaks barrels, crates, jars and furniture. Off at first. See SMASHING below.
 - Harvestables: wild plants and crops. Off at first. A crop is only taken at its last growing
   stage; young ones stay in the ground. Planted fruit trees (hazelnut, coffee, date, coconut,
   banana) are picked again whenever they carry fruit. Dried-up plants are torn out for plant
@@ -136,6 +137,19 @@ Once you have opened a chest yourself, Auto Loot takes what you want out of it l
 loot. A chest somebody else opened by hand is left to them.
 
 
+SMASHING
+--------
+With Smash Objects on, Auto Loot breaks barrels, crates, jars, sacks, vases and furniture in the
+world within your radius, and picks up what falls out: some of the material they are made of, and
+in many of them a little loot. Your list and your limits count here too. Something whose material
+you don't want, and that holds no loot, stays whole.
+Never smashed: anything inside a building zone or within 2 m of one, whoever owns that base, also
+when it was abandoned. Nor what a chest, a note or another thing you can use stands on, lights,
+crafting stations, doors, or barrels that explode.
+Enemies do not hear it, and your weapon does not wear. While your backpack is too full for what
+fell out, nothing more is smashed.
+
+
 SALVAGING
 ---------
 Off at first. When it is on, gear that Auto Loot has just picked up is turned into runes, as
@@ -156,6 +170,7 @@ CHAT COMMANDS
     /loot items on|off             loose loot
     /loot corpses on|off
     /loot chests on|off            chests in the world
+    /loot smash on|off             barrels, crates, jars and furniture
     /loot harvestables on|off
     /loot bosses on|off
     /loot bases on|off
@@ -211,11 +226,20 @@ THANKS
 ------
 - Lomack, for helping test.
 - cw, for the wild plant list of Auto Loot Plus.
+- FWSWBN and hynotes, for the idea to smash barrels and furniture.
 - The players who wrote what they would like an auto loot mod to do.
 
 
 CHANGES
 -------
+1.3.0
+- New: Smash Objects breaks barrels, crates, jars, sacks and furniture within your radius and
+  picks up what falls out, if your list and your limits want it. Nothing in or right next to a
+  base is ever touched, abandoned bases included. Off at first. Suggested by FWSWBN and
+  hynotes.
+- Kiln: drag the limit slider all the way to the left for no limit. Reported by FWSWBN.
+- The messages in the settings window now appear on the right, beside the settings.
+
 1.2.0, the first public release (1.1 and earlier were test versions)
 - New name: Greeneye's Autoloot (it was Auto Loot). Your settings stay as they are.
 - New: every setting is each player's own. Admins do not have to allow or set anything; what
