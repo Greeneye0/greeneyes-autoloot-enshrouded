@@ -33,7 +33,7 @@ SECTIONS = [
 "[b]Limits.[/b] It stops at 1000 of an item, counting your backpack and the storage in [b]all[/b] your bases. Set another number for everything or for one item. Runes and other currency have no limit.",
 "[b]Salvage as you loot.[/b] Old gear turns into runes, up to a rarity and level you pick. A message shows each piece.",
 "[b]Everyone has their own settings.[/b] On a server, each player sets it up the way they like. Nobody has to be an admin.",
-"[b]Looks like the game.[/b] The settings window is built from the game's own pieces, in all 15 languages, with mouse or controller.") + "\n" + pic('1798104667-1266573125')),
+"[b]Looks like the game.[/b] The settings window is built from the game's own pieces, in all 15 languages, with mouse or controller.") + "\n" + pic('1798118608-899702260')),
 
 ('Installation', """Download the ZIP: there is only one. Whatever runs the world does the looting, so that is where the mod has to be.
 """ + items(
@@ -100,7 +100,7 @@ Coming from the normal install? Leave the [i]greeneye[/i] folder where it is, so
 "[b]Never smashed:[/b] anything in a base or within 2 meters of one, whoever owns it, also when it was abandoned.",
 "[b]Also left alone:[/b] whatever a chest, a note or another thing you can use stands on, lights, crafting stations, doors, and barrels that explode.",
 "[b]Quiet and free:[/b] enemies don't hear it and your weapon doesn't wear. When your backpack is too full for the pieces, it stops smashing.",
-"[b]On a server[/b] this needs version 1.3.0 there.")),
+"[b]On a server[/b] this needs version 1.3.0 there.") + "\n" + pic('1798118594-1266921079')),
 
 ('Salvaging', """Off at first. Gear that Auto Loot has just picked up becomes runes, the way the game's own Salvage does it, if it isn't above your highest rarity [b]and[/b] your highest level. It starts at Uncommon and level 10.
 
