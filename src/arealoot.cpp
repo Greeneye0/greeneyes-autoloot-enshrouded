@@ -1193,6 +1193,7 @@ int TakePickups(uint64_t* ctx, const Judge& judge, uint32_t player, const float*
         uint16_t tries = 0;
         if (!Due(entity, 0, judge.bag ? judge.bag->sum : 0, &tries))
             continue;
+        if (item && judge.rules->salvage.on) salvage::Taking(ctx, judge.account, item, 0);
         if (!LootEvent(ctx, player, entity, U32(offer + A.offerId), true))
             return wanted;
         if (tries == 1) {
@@ -2505,9 +2506,10 @@ void SystemBody(uint64_t* ctx, char collecting)
     // The game's own rule since the 2026-12-01 patch: a player who may not edit the world (a visitor) loots nothing.
     const auto rules = lists::Of(account);
     const filters::Looting how = filters::With(rules->choices, lists::Usual());
-    const bool wants = !OptedOut(account) && !Paused(account) && (!A.permissions || (may & A.playerMayEdit)) &&
-                       !(hosted && stock::Counting(reinterpret_cast<const void*>(ctx[0]))) && (how.on[filters::kBases] || !InBase(ctx));
-    if (hosted) salvage::Tick(ctx, player, account, wants, rules->salvage);
+    const bool off = OptedOut(account) || (A.permissions && !(may & A.playerMayEdit));
+    const bool busy = Paused(account) || (hosted && stock::Counting(reinterpret_cast<const void*>(ctx[0])));
+    const bool wants = !off && !busy && (how.on[filters::kBases] || !InBase(ctx));
+    if (hosted) salvage::Tick(ctx, player, account, off ? salvage::Turn::Never : busy ? salvage::Turn::Wait : salvage::Turn::Now, *rules);
     if (!wants || !(how.on[filters::kLoose] || how.on[filters::kCorpses] || how.on[filters::kHarvestables] || how.on[filters::kChests] || how.on[filters::kBreak])) {
         RunGame(ctx, collecting, 0);
         return;

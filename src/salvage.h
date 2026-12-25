@@ -15,8 +15,8 @@ bool Available(); // Init found everything
 void Taking(uint64_t* ctx, uint64_t account, uint32_t item, uint32_t piece);
 // Pieces lying in containers players own.
 void Stored(void* registry, const uint32_t* pieces, int count);
-// Every pass of the loot system for a player in the world this process runs. may: auto loot works for them right now.
-void Tick(uint64_t* ctx, uint32_t player, uint64_t account, bool may, const filters::Salvage& rules);
+// Every pass of the loot system for a player in the world this process runs.
+void Tick(uint64_t* ctx, uint32_t player, uint64_t account, Turn turn, const filters::Player& rules);
 
 // The pieces salvaged for this player that they have not been told of yet, each given out once. AnyDone: is there one at all?
 bool AnyDone();

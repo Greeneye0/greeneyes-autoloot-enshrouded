@@ -1,4 +1,4 @@
-GREENEYE'S AUTOLOOT  -  Enshrouded mod, version 1.4.0
+GREENEYE'S AUTOLOOT  -  Enshrouded mod, version 1.4.1
 ================================================================================
 
 Picks up loot around you on its own: loose drops, the loot on enemy corpses and, if you want,
@@ -174,6 +174,8 @@ Only gear Auto Loot picked up itself: what you have, wear, craft, store or take 
 yourself is never touched, nor is anything the game does not let you salvage.
 One-of-a-kind finds are never salvaged, whatever their rarity and level: gear that lies in one
 chest only, or that the game's journal tells of, such as the Golden War Hero Axe.
+While you have a window open, looted gear waits and is salvaged once you close it. To keep a
+piece, put it on, store it or mark it with U before you close the window.
 Salvaged gear is gone for good.
 
 
@@ -251,6 +253,15 @@ THANKS
 
 CHANGES
 -------
+1.4.1
+- Fixed: looted gear could be left out of salvaging for good when you opened a window, such as
+  your backpack or the map, soon after picking it up. It now waits, and is salvaged once you
+  close the window. Reported by hynotes.
+- While gear waits you can still keep a piece: put it on, store it, or mark it with U.
+- Fixed: gear from smashed barrels and crates was not salvaged with Loose Loot off.
+- The log now says why a new piece of gear was not salvaged.
+- On a server this needs 1.4.1 there.
+
 1.4.0
 - New: mark items in your backpack. Point at one and press U (controller: hold LT and press Y),
   and Auto Loot leaves that item from then on. Marked items show a small sign; press U again to

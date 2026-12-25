@@ -19,15 +19,25 @@ struct Gear {
     int rarity = 0, level = 0;
     bool worn = false;
     uint64_t slot = 0; // keen::InventorySlotId
+    bool newRow = false; // it lies in a row that wasn't there at the last look
+};
+
+// Whether the player's gear can be salvaged at this moment.
+enum class Turn {
+    Now,
+    Wait,  // a window is open: what auto loot took keeps its place in the queue
+    Never, // auto loot is off for them: what comes in now is theirs to keep
 };
 
 class Tracker { // one per world
 public:
     static constexpr uint64_t kFreshMs = 10000;   // from auto loot taking it to it being in the bags
+    static constexpr uint64_t kJustMs = 1500;     // the same for a loose item with a window open: later ones come from the player's own hand
     static constexpr uint64_t kAwayMs = 5000;     // not looked at for this long: what is there then was there before
-    static constexpr uint64_t kRetryMs = 1000;
     static constexpr uint64_t kForgetMs = 30 * 60000;
-    static constexpr int kTries = 3;
+    static constexpr int kTries = 6;
+    static constexpr uint64_t kAgainMs[kTries] = {1000, 1000, 3000, 10000, 30000, 1000}; // after each try (the game may be busy with the player)
+    static constexpr uint64_t kDoneMs = 2000;     // gone this soon after a try: it was salvaged. Later: the player moved it
 
     // Auto loot is taking this for the player: a piece from a corpse (its entity), or a loose item (entity 0: the piece
     // is only made when it is picked up, so the next new one of that item is it). A corpse's piece also goes by its
@@ -39,7 +49,9 @@ public:
             freshPieces_[entity] = {account, now + kFreshMs};
             if (sameEntity_) return;
         }
-        freshItems_[{account, item}] = {now + kFreshMs, entity != 0};
+        FreshItem& fresh = freshItems_[{account, item}];
+        const bool loose = !entity || (fresh.at && !fresh.corpse && now - fresh.at <= kFreshMs); // a loose one is on its way too
+        fresh = {now, !loose};
     }
 
     // A piece in a chest: somebody put it there.
@@ -49,14 +61,21 @@ public:
         freshPieces_.erase(entity);
     }
 
-    // Everything in a player's bags. may: auto loot works for them right now (no window open, not switched off).
-    // Returns the piece to salvage now, or null; it is asked for again until it is gone, three times at most.
-    const Gear* Look(uint64_t account, const std::vector<Gear>& bags, bool may, const filters::Salvage& rules,
+    // Everything in a player's bags. Returns the piece to salvage now, or null; it is asked for again until it is gone,
+    // kTries times at most. salvageable: the game can, and the player still wants auto loot to take that item. Until its
+    // turn a piece can be saved: put on, stored, dropped, marked, or by changing the settings.
+    const Gear* Look(uint64_t account, const std::vector<Gear>& bags, Turn turn, const filters::Salvage& rules,
                      const std::function<bool(uint32_t item)>& salvageable, uint64_t now)
     {
         Player& p = players_[account];
         const bool settled = p.looked && now - p.looked <= kAwayMs;
         p.looked = now ? now : 1;
+        const bool on = turn != Turn::Never && rules.on && settled;
+        const auto spared = [&](const Gear& g) -> const char* { // null: it may go
+            return g.worn ? "it is worn" : !filters::Salvages(rules, g.rarity, g.level) ? "above the rarity or level set"
+                 : !salvageable(g.item) ? "the game can't salvage it, it is one of a kind, or it is left on purpose" : nullptr;
+        };
+        stays_.clear();
         for (const Gear& g : bags) {
             if (!g.entity) continue;
             auto have = known_.find(g.entity);
@@ -65,30 +84,33 @@ public:
                 continue;
             }
             known_[g.entity] = {now, now};
-            if (!settled || !may || g.worn || !rules.on) continue;
-            if (!IsFresh(account, g, now) || !filters::Salvages(rules, g.rarity, g.level) || !salvageable(g.item)) continue;
-            p.waiting.push_back({g.entity, 0, 0});
+            if (!on) continue;
+            const char* why = IsFresh(account, g, turn, now) ? spared(g) : "not taken by auto loot";
+            if (!why) p.waiting.push_back({g.entity, g.item});
+            else if (!g.newRow) stays_.push_back({g, why});
         }
-        if (!may || !rules.on) p.waiting.clear();
+        if (!on) p.waiting.clear();
         done_.clear();
         gaveUp_ = 0;
         const Gear* next = nullptr;
         for (size_t i = 0; i < p.waiting.size();) {
-            Wait& w = p.waiting[i];
+            Waiting& w = p.waiting[i];
             const Gear* g = nullptr;
             for (const Gear& each : bags)
-                if (each.entity == w.entity) g = &each;
-            const bool gone = !g, over = g && (g->worn || (w.tries >= kTries && now >= w.at));
-            if (gone || over) {
-                if (gone && w.tries) done_.push_back(w.entity);
-                if (over && !g->worn) gaveUp_ = w.entity;
+                if (each.entity == w.entity && each.item == w.item) g = &each;
+            const char* saved = g ? spared(*g) : nullptr;
+            const bool over = g && !saved && w.tries >= kTries && now >= w.at;
+            if (!g || saved || over) {
+                if (saved) stays_.push_back({*g, saved});
+                if (!g && w.tries && now - w.asked <= kDoneMs) done_.push_back(w.entity);
+                if (over) gaveUp_ = w.entity;
                 p.waiting.erase(p.waiting.begin() + static_cast<ptrdiff_t>(i));
                 continue;
             }
-            if (!next && now >= w.at) {
+            if (turn == Turn::Now && !next && now >= w.at) {
                 next = g;
-                ++w.tries;
-                w.at = now + kRetryMs;
+                w.asked = now;
+                w.at = now + kAgainMs[w.tries++];
             }
             ++i;
         }
@@ -96,6 +118,11 @@ public:
         return next;
     }
 
+    struct Stay {
+        Gear gear;
+        const char* why;
+    };
+    const std::vector<Stay>& Stays() const { return stays_; }   // new in the bags at the last look, or saved from the queue: not salvaged
     const std::vector<uint32_t>& Done() const { return done_; } // pieces the last look found gone after being asked for
     uint32_t GaveUp() const { return gaveUp_; }                  // one still there after the last try (0: none)
     size_t Known() const { return known_.size(); }
@@ -116,17 +143,17 @@ private:
         uint64_t account = 0, until = 0;
     };
     struct FreshItem {
-        uint64_t until = 0;
+        uint64_t at = 0;
         bool corpse = false;
     };
-    struct Wait {
-        uint32_t entity = 0;
+    struct Waiting {
+        uint32_t entity = 0, item = 0;
         int tries = 0;
-        uint64_t at = 0;
+        uint64_t asked = 0, at = 0; // the last try, the next one
     };
     struct Player {
         uint64_t looked = 0;
-        std::vector<Wait> waiting;
+        std::vector<Waiting> waiting;
     };
     struct Key {
         uint64_t account;
@@ -137,15 +164,18 @@ private:
         size_t operator()(const Key& k) const { return std::hash<uint64_t>()(k.account * 0x9e3779b97f4a7c15ull ^ k.item); }
     };
 
-    bool IsFresh(uint64_t account, const Gear& g, uint64_t now)
+    bool IsFresh(uint64_t account, const Gear& g, Turn turn, uint64_t now)
     {
         if (auto it = freshPieces_.find(g.entity); it != freshPieces_.end() && it->second.account == account && now <= it->second.until) {
             if (!sameEntity_) std::erase_if(freshItems_, [](const auto& e) { return e.second.corpse; });
             sameEntity_ = true;
             return true;
         }
+        // Only its item to go by: not when it came with its row (another backpack), and hardly while the player has a window
+        // open and may be taking things out of a chest by hand.
+        if (g.newRow) return false;
         auto it = freshItems_.find({account, g.item});
-        return it != freshItems_.end() && now <= it->second.until;
+        return it != freshItems_.end() && now - it->second.at <= (turn == Turn::Wait ? kJustMs : kFreshMs);
     }
 
     void Sweep(uint64_t now)
@@ -153,7 +183,7 @@ private:
         swept_ = now;
         std::erase_if(known_, [&](const auto& e) { return now - e.second.last > kForgetMs; });
         std::erase_if(freshPieces_, [&](const auto& e) { return now > e.second.until; });
-        std::erase_if(freshItems_, [&](const auto& e) { return now > e.second.until; });
+        std::erase_if(freshItems_, [&](const auto& e) { return now - e.second.at > kFreshMs; });
     }
 
     std::unordered_map<uint32_t, Seen> known_;
@@ -162,6 +192,7 @@ private:
     bool sameEntity_ = false; // a corpse's piece keeps its entity on the way into the bags
     std::unordered_map<uint64_t, Player> players_;
     std::vector<uint32_t> done_;
+    std::vector<Stay> stays_;
     uint32_t gaveUp_ = 0;
     uint64_t swept_ = 0;
 };

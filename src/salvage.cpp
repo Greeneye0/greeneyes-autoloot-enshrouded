@@ -47,7 +47,7 @@ struct World {
     Tracker tracker;
     ULONGLONG usedAt = 0;
     std::map<uint64_t, ULONGLONG> nextLook, firstLook;
-    std::map<uint64_t, uint32_t> pages; // of a player at the last look
+    std::map<uint64_t, bag_pages::List> pages; // of a player at the last look
     std::map<uint32_t, Gear> asked; // what was asked for, for the log and the message
 };
 std::map<void*, std::unique_ptr<World>> g_worlds;
@@ -99,8 +99,8 @@ World& WorldOf(void* registry, ULONGLONG now) // under g_worldLock
 }
 
 // The gear in a player's bags, and what they wear. -1: not readable.
-// pages: changes when rows come or go.
-int ReadGear(uint64_t* ctx, uint32_t player, Gear* out, int max, uint32_t& pagesSum)
+// before: the rows at the last look; pages: now.
+int ReadGear(uint64_t* ctx, uint32_t player, Gear* out, int max, const bag_pages::List& before, bag_pages::List& pages)
 {
     __try {
         auto* world = reinterpret_cast<void*>(ctx[0]);
@@ -108,21 +108,21 @@ int ReadGear(uint64_t* ctx, uint32_t player, Gear* out, int max, uint32_t& pages
         const uint8_t* setup = ecs::ComponentOf(ecs::WorldRecord(ctx, player), setupType);
         const uint16_t inventoryType = ecs::TypeIndex(ctx, kInventory), stateType = ecs::TypeIndex(ctx, kItemState);
         if (!setup || inventoryType == 0xffff || stateType == 0xffff) return -1;
-        bag_pages::List pages;
         bag_pages::Collect(setup, A.links, A.linkCategories, [&](uint32_t e) { return ecs::ComponentOf(ecs::RecordIn(world, e), setupType); }, pages);
-        pagesSum = pages.sum;
         int n = 0;
         for (int i = 0; i < pages.count; ++i) {
             const auto [entity, category] = pages.at[i];
             if (category == kCustomization || category == kCurrency) continue;
             const uint8_t* page = ecs::ComponentOf(ecs::RecordIn(world, entity), inventoryType);
+            bool newRow = true;
+            for (int k = 0; k < before.count && newRow; ++k) newRow = before.at[k].entity != entity;
             for (int s = 0; page && s < kStacks && n < max; ++s) {
                 auto stack = reinterpret_cast<const uint32_t*>(page + s * 12);
                 if (!stack[0] || !stack[1] || !stack[2]) continue;
                 const uint8_t* state = ecs::ComponentOf(ecs::RecordIn(world, stack[2]), stateType);
                 if (!state || *reinterpret_cast<const uint32_t*>(state + A.stateItem) != stack[0]) continue;
                 Gear& g = out[n++];
-                g.entity = stack[2], g.item = stack[0];
+                g.entity = stack[2], g.item = stack[0], g.newRow = newRow;
                 g.rarity = state[A.stateRarity], g.level = state[A.stateLevel];
                 const uint16_t mask = *reinterpret_cast<const uint16_t*>(state + A.stateMask);
                 g.worn = category == kEquipment || (mask >> A.stateEquipped & 1);
@@ -298,7 +298,7 @@ void Stored(void* registry, const uint32_t* pieces, int count)
     for (int i = 0; i < count; ++i) tracker.Stored(pieces[i], now);
 }
 
-void Tick(uint64_t* ctx, uint32_t player, uint64_t account, bool may, const filters::Salvage& rules)
+void Tick(uint64_t* ctx, uint32_t player, uint64_t account, Turn turn, const filters::Player& rules)
 {
     if (!Available() || !account || !player) return;
     const ULONGLONG now = GetTickCount64();
@@ -308,22 +308,25 @@ void Tick(uint64_t* ctx, uint32_t player, uint64_t account, bool may, const filt
     if (now < next) return;
     next = now + kLookMs;
     static Gear gear[bag_pages::kMaxPages * kStacks]; // under g_worldLock
-    uint32_t pages = 0;
-    const int n = ReadGear(ctx, player, gear, bag_pages::kMaxPages * kStacks, pages);
-    if (n < 0) return;
     // rows that just appeared (another backpack put on, a player still arriving) hold what they already had
-    uint32_t& before = w.pages[account];
-    if (pages != before) may = false;
+    bag_pages::List& before = w.pages[account];
+    bag_pages::List pages;
+    const int n = ReadGear(ctx, player, gear, bag_pages::kMaxPages * kStacks, before, pages);
+    if (n < 0) return;
     before = pages;
     const std::vector<Gear> bags(gear, gear + n);
     w.firstLook.emplace(account, now);
     const Gear* piece = nullptr;
 #ifdef AL_DEV
     if (g_auto.account == account && now < g_auto.until)
-        piece = w.tracker.Look(account, bags, may, {true, 1, 10}, OnlyTestItem, now);
+        piece = w.tracker.Look(account, bags, turn, {true, 1, 10}, OnlyTestItem, now);
     else
 #endif
-        piece = w.tracker.Look(account, bags, may, rules, itemdb::Salvageable, now);
+        piece = w.tracker.Look(account, bags, turn, rules.salvage, [&](uint32_t item) { return itemdb::Salvageable(item) && filters::Wanted(rules, item, itemdb::Kind(item)); }, now);
+    for (const Tracker::Stay& stay : w.tracker.Stays()) {
+        Log("salvage: account %llX: %s stays: %s", static_cast<unsigned long long>(account), Describe(stay.gear).c_str(), stay.why);
+        w.asked.erase(stay.gear.entity);
+    }
     for (uint32_t done : w.tracker.Done())
         if (auto it = w.asked.find(done); it != w.asked.end()) {
             Log("salvage: account %llX: %s is salvaged", static_cast<unsigned long long>(account), Describe(it->second).c_str());

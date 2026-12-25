@@ -24,11 +24,9 @@ int main()
     bag_pages::List list;
     bag_pages::Collect(of(1), 4, 70, of, list);
     CHECK(list.count == 9 && list.at[0].entity == 1 && list.at[8].entity == 9222);
-    const uint32_t bare = list.sum;
     world.emplace(9197, Setup{{9219, 4}, {9220, 4}, {9221, 4}});
     bag_pages::Collect(of(1), 4, 70, of, list);
     CHECK(list.count == 12 && list.at[9].entity == 9219 && list.at[10].entity == 9220 && list.at[11].entity == 9221 && list.at[10].category == 4);
-    CHECK(list.sum != bare); // salvage waits for a look when rows appear
     // links in a circle end, and every page is there once
     world.emplace(9220, Setup{{9197, 5}, {1, 2}, {9214, 4}, {77, 4}});
     bag_pages::Collect(of(1), 4, 70, of, list);

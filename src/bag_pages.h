@@ -16,7 +16,6 @@ struct Page {
 struct List {
     Page at[kMaxPages];
     int count;
-    uint32_t sum; // changes when pages come or go
 };
 
 // setup: the player's InventorySetup; links and categories: where its two arrays are. setupOf(entity) gives that entity's
@@ -25,7 +24,6 @@ template <class SetupOf>
 void Collect(const uint8_t* setup, size_t links, size_t categories, SetupOf&& setupOf, List& out)
 {
     out.count = 0;
-    out.sum = 0x811c9dc5u;
     for (int from = -1; from < out.count; ++from) {
         const uint8_t* at = from < 0 ? setup : setupOf(out.at[from].entity);
         if (!at) continue;
@@ -36,7 +34,6 @@ void Collect(const uint8_t* setup, size_t links, size_t categories, SetupOf&& se
             for (int k = 0; k < out.count && !known; ++k) known = out.at[k].entity == entity;
             if (known) continue;
             out.at[out.count++] = {entity, at[categories + i]};
-            out.sum = (out.sum ^ entity) * 0x01000193u;
         }
     }
 }

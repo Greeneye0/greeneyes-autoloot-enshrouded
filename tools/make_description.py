@@ -110,7 +110,9 @@ Coming from the normal install? Leave the [i]greeneye[/i] folder where it is, so
 
 ('Salvaging', """Off at first. Gear that Auto Loot has just picked up becomes runes, the way the game's own Salvage does it, if it isn't above your highest rarity [b]and[/b] your highest level. It starts at Uncommon and level 10.
 
-What you already have, wear, craft, store or take out of a chest yourself is never touched. One-of-a-kind finds are never salvaged either, whatever their rarity and level. Salvaged gear is gone for good."""),
+What you already have, wear, craft, store or take out of a chest yourself is never touched. One-of-a-kind finds are never salvaged either, whatever their rarity and level. Salvaged gear is gone for good.
+
+While you have a window open, looted gear waits and is salvaged once you close it. To keep a piece, put it on, store it or mark it with U before you close the window."""),
 
 ('Languages', """The window follows the language set in the game: English, French, Italian, German, Spanish, Japanese, Korean, Polish, Portuguese (Brazil), Russian, Simplified Chinese, Traditional Chinese, Turkish, Ukrainian and Thai. The translations were made with AI. If a word reads oddly in your language, please post a better one in the comments."""),
 

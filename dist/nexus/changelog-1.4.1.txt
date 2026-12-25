@@ -1,0 +1,5 @@
+Fixed: looted gear could be left out of salvaging for good when you opened a window, such as your backpack or the map, soon after picking it up. It now waits, and is salvaged once you close the window. Reported by hynotes.
+While gear waits you can still keep a piece: put it on, store it, or mark it with U.
+Fixed: gear from smashed barrels and crates was not salvaged with Loose Loot off.
+The log now says why a new piece of gear was not salvaged.
+On a server this needs 1.4.1 there.
