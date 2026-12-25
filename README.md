@@ -20,13 +20,13 @@ Picks up the loot around you: loose drops, corpses and, if you want, wild plants
 
 ## Install
 
-One ZIP for everything. Whatever runs the world does the looting, so that is where the mod has to be.
+One ZIP for everything. Whatever runs the world does the looting, so the mod has to be there. Each player should install it in their own game too: it adds the settings window (Shift+L), the radius ring and marking items with U, and makes Auto Loot wait while a window is open. Without it, the chat command `/loot` changes your settings.
 
 | How you play | Where it has to be | Also in your own game? |
 | --- | --- | --- |
 | Alone, or friends join you | your game | it is there already |
-| You join a friend's world | your friend's game | only for the Shift+L window |
-| You play on a dedicated server | the server | only for the Shift+L window |
+| You join a friend's world | your friend's game | yes, for the settings window |
+| You play on a dedicated server | the server | yes, for the settings window |
 
 **By hand (Windows)**: close the game and copy `dbgcore.dll` and the `greeneye` folder next to `enshrouded.exe`.
 

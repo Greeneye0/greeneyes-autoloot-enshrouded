@@ -9,13 +9,16 @@ Shift+L opens the settings. On a controller, hold LB and press B.
 INSTALL: FIND YOUR CASE
 -----------------------
 There is one ZIP for everything. What differs is where it goes. Whatever runs the world does the
-looting, so that is where the mod has to be.
+looting, so the mod has to be there. Each player should install it in their own game too, to set
+it up their way.
 
     How you play                     Where it has to be      Also in your own game?
     A. Alone, or friends join you    your game               (it is there already)
-    B. You join a friend's world     your friend's game      only for the Shift+L window
-    C. You play on a server          the server              only for the Shift+L window
-Without the window, the chat command /loot does the same job.
+    B. You join a friend's world     your friend's game      yes, for the settings window
+    C. You play on a server          the server              yes, for the settings window
+In your own game it adds the Shift+L window, the radius ring and marking items with U, and it
+makes Auto Loot wait while you have a window open. Without it you still get the loot, and the
+chat command /loot changes your settings.
 
 
 A. YOUR OWN GAME (you play alone, or friends join your world)
@@ -33,7 +36,7 @@ A. YOUR OWN GAME (you play alone, or friends join your world)
 
 B. YOU JOIN A FRIEND'S WORLD
    1. Your friend, who hosts the world, installs it as in A.
-   2. If you want the Shift+L window, install it as in A too.
+   2. Install it in your game as in A too, for the settings window.
    Only in your own game, it does nothing in your friend's world.
 
 C. A DEDICATED SERVER
@@ -42,7 +45,7 @@ C. A DEDICATED SERVER
    2. Copy dbgcore.dll and the greeneye folder next to enshrouded_server.exe. The kiln folder is
       not needed there.
    3. Start the server.
-   For the players: nothing to do. Anyone who wants the Shift+L window installs it as in A.
+   Each player: install it in your own game as in A too, for the settings window.
 
 LINUX (Steam Deck, Proton, Wine; not tested with this mod yet)
    1. Copy the files as in A or C.
@@ -229,7 +232,7 @@ GOOD TO KNOW
   never cuts one short, and catches up the moment it ends.
 - Auto Loot also waits while you have a screen open (a crafting station, a chest, the
   inventory, the map or a menu), and catches up once you are back in the world. On a
-  dedicated server this needs Auto Loot on both the server and your game.
+  server or in a friend's world this needs Auto Loot in your game too.
 - dbgcore.dll is the Greeneye Loader: it loads the mods in the greeneye folder. It forwards
   everything else to Windows' own dbgcore.dll.
 - Which plants count as wild comes from the template list of Auto Loot Plus by cw (MIT License,

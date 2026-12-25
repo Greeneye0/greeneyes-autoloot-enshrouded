@@ -36,12 +36,12 @@ SECTIONS = [
 "[b]Everyone has their own settings.[/b] On a server, each player sets it up the way they like. Nobody has to be an admin.",
 "[b]Looks like the game.[/b] The settings window is built from the game's own pieces, in all 15 languages, with mouse or controller.") + "\n" + pic('1798165621-1252679860')),
 
-('Installation', """Download the ZIP: there is only one. Whatever runs the world does the looting, so that is where the mod has to be.
+('Installation', """Download the ZIP: there is only one. Whatever runs the world does the looting, so the mod has to be there. Each player should install it in their own game too, to set it up their way.
 """ + items(
-"[b]You play alone, or friends join your world:[/b] install it in your game.",
-"[b]You join a friend's world:[/b] your friend installs it. Install it too if you want the Shift+L window.",
-"[b]You play on a dedicated server:[/b] it goes on the server. Install it in your game too if you want the Shift+L window.") + """
-Without the window, the chat command [i]/loot[/i] does the same job.
+"[b]You play alone, or friends join your world:[/b] install it in your game. Friends install it in theirs too, for the settings window.",
+"[b]You join a friend's world:[/b] your friend needs it for the looting. Install it in your game too, for the settings window.",
+"[b]You play on a dedicated server:[/b] the server needs it for the looting. Install it in your game too, for the settings window.") + """
+In your own game it adds the Shift+L window, the radius ring and marking items with U, and it makes Auto Loot wait while you have a window open. Without it you still get the loot, and the chat command [i]/loot[/i] changes your settings.
 
 [size=3][b]In your game[/b][/size]
 Pick [b]one[/b] of these ways.
@@ -68,6 +68,7 @@ Coming from the normal install? Leave the [i]greeneye[/i] folder where it is, so
 1. Stop the server.
 2. Copy [b]dbgcore.dll[/b] and the [b]greeneye[/b] folder next to [i]enshrouded_server.exe[/i]. The [i]kiln[/i] folder isn't needed there.
 3. Start the server.
+4. Each player installs it in their own game too, as above, for the settings window.
 
 [size=3][b]Good to know[/b][/size]
 [b]Is it running?[/b] Press Shift+L, or type [i]/loot[/i] in the chat. An answer means the world has it.
@@ -121,7 +122,7 @@ While you have a window open, looted gear waits and is salvaged once you close i
 "[b]Use one auto loot mod at a time.[/b] Two of them would grab the same loot.",
 "[b]What I tested:[/b] single player and worlds I host. Several players at once and dedicated servers are newer ground, so please tell me how it goes.",
 "[b]Players who may not change a world[/b] (a server role without that right) get no loot from it.",
-"[b]It waits while you have a screen open[/b] or are in the middle of an action, and catches up after. On a dedicated server this needs the mod in your game too.",
+"[b]It waits while you have a screen open[/b] or are in the middle of an action, and catches up after. On a server or in a friend's world this needs the mod in your game too.",
 "[b]Runs next to other mods.[/b] It uses the Greeneye Loader ([i]dbgcore.dll[/i]), which all my mods share.")),
 
 ('Troubleshooting', """If something doesn't work, please post these with your report:
@@ -159,7 +160,7 @@ text = """[center][size=6][b]GREENEYE'S AUTOLOOT[/b][/size]
 
 [size=3]Loot, corpses, crops and chests, straight into your bag. With your own list, limits and salvaging.[/size]
 
-[b]Goes on whatever runs the world:[/b] your game, or the dedicated server.[/center]
+[b]Where it goes:[/b] on whatever runs the world (your game or the dedicated server), and in each player's own game for the settings window.[/center]
 
 [center][b]More mods by GreeneyeDS:[/b] """ + ' · '.join('[url=%s]%s[/url]' % (PAGE % i, n) for i, n, _ in MODS) + """[/center]
 
