@@ -35,6 +35,7 @@
 #include "itemdb.h"
 #include "lang.h"
 #include "layout_table.h"
+#include "marks.h"
 #include "picker.h"
 #include "panel.h"
 #include "salvage_rule.h"
@@ -111,10 +112,12 @@ namespace inp = greeneye::input;
 struct Keys {
     inp::Binding open, close, up, down, left, right, toggle;
     inp::Binding quick;                       // auto loot on or off for this player, while playing
+    inp::Binding mark;                        // the item pointed at in the backpack: left, or taken again (marks.h)
     inp::Binding previous, next, view;        // the item page
 } g_keys, g_fileKeys; // g_fileKeys: as in the ini, before Kiln's own keys
-inp::SharedBinding g_openPad, g_quickPad;
+inp::SharedBinding g_openPad, g_quickPad, g_markPad;
 std::atomic<ULONGLONG> g_padPlayUntil{0};  // the chord can open the window (the play screen)
+std::atomic<ULONGLONG> g_padMarkUntil{0};  // the chord can mark an item (the backpack, a chest)
 std::atomic<ULONGLONG> g_padPanelUntil{0}; // the panel has the pad: the game sees it idle
 inp::PadPresses g_padNav;
 
@@ -131,6 +134,8 @@ struct Status {
     bool bosses = true, bases = true;
     bool chests = false, chestsKnown = false; // chestsKnown: the server can open world chests
     bool smash = false, smashKnown = false;   // likewise breaking barrels, crates and furniture
+    bool halls = true, hallsKnown = false;    // of the chests, those in the Hollow Halls too (1.4.0 on)
+    bool finds = false, findsKnown = false;   // quest and unique finds (1.4.0 on)
     bool salvageKnown = false, salvage = false; // the server can salvage; it is on for this player
     int salvageRarity = 1, salvageLevel = 10;   // level 0: any
     int gearLevel = -1;                         // the lowest that is picked up, 0: any; -1: the server knows none
@@ -396,8 +401,11 @@ void KilnControls(int screen)
         lines.push_back("/loot gear " + (gear ? std::to_string(gear) : std::string("any")));
     }
     flag(15, &Status::smash, "/loot smash ", st.smashKnown);
+    flag(16, &Status::halls, "/loot halls ", st.hallsKnown);
+    flag(17, &Status::finds, "/loot quest ", st.findsKnown);
     link.Key(0, g_fileKeys.open, g_keys.open);
     link.Key(1, g_fileKeys.quick, g_keys.quick);
+    link.Key(2, g_fileKeys.mark, g_keys.mark);
     link.Done();
     if (lines.empty()) return;
     {
@@ -608,6 +616,48 @@ void SetTextInput(bool on)
     }
 }
 
+// A text field of the game's has the keyboard.
+bool GameTyping()
+{
+    __try {
+        if (!A.typing || !A.root || !*A.root) return false;
+        auto* owner = *reinterpret_cast<uint8_t**>(static_cast<uint8_t*>(*A.root) + 0xd0);
+        return owner && *reinterpret_cast<void**>(owner) && owner[A.textInput];
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        return false;
+    }
+}
+
+// Marking items in the backpack and in chests. Only with a host that keeps item lists: asked once such a screen is open.
+void Marks(int screen)
+{
+    static bool inWorld = false;
+    static ULONGLONG askAt = 0;
+    static int asked = 0;
+    marks::State state;
+    state.screen = screen, state.window = g_open, state.typing = GameTyping() || inp::SomeoneTyping(), state.key = &g_keys.mark;
+    bool known;
+    {
+        std::lock_guard<std::mutex> lock(g_lock);
+        if (screen <= 0 && inWorld) g_status.known = false; // the next world's host is another one
+        known = g_status.known, state.lists = known && g_status.lists;
+    }
+    if (screen <= 0) {
+        if (inWorld && !g_open) picker::Forget();
+        askAt = 0, asked = 0;
+    }
+    inWorld = screen > 0;
+    if (frame::First() && !known && !g_open && marks::Screen(screen) && frame::Now() >= askAt) { // no answer: the server has no Auto Loot
+        askAt = frame::Now() + (++asked <= 3 ? 10000 : 300000);
+        if (!HostRoute("/loot")) SendHidden("/loot");
+    }
+    picker::Output out;
+    marks::Tick(state, out);
+    SendListLines(out);
+    g_markPad.Set(g_keys.mark);
+    if (marks::Active()) g_padMarkUntil = GetTickCount64() + 250;
+}
+
 void EnterItems()
 {
     {
@@ -693,6 +743,10 @@ bool ParseAnswer(const char* text, size_t len)
     st.chestsKnown = st.chests || s.find("Chests off") != std::string::npos;
     st.smash = s.find("Smashing on") != std::string::npos;
     st.smashKnown = st.smash || s.find("Smashing off") != std::string::npos;
+    st.halls = s.find("Hall chests off") == std::string::npos;
+    st.hallsKnown = !st.halls || s.find("Hall chests on") != std::string::npos;
+    st.finds = s.find("Quest finds on") != std::string::npos;
+    st.findsKnown = st.finds || s.find("Quest finds off") != std::string::npos;
     auto limitAt = [&s](const char* before, int64_t& out) {
         const size_t at = s.find(before);
         if (at == std::string::npos) return false;
@@ -940,6 +994,10 @@ void TickPanel()
     view.chestsKnown = st.chestsKnown;
     view.smash = st.smash;
     view.smashKnown = st.smashKnown;
+    view.halls = st.halls;
+    view.hallsKnown = st.hallsKnown;
+    view.finds = st.finds;
+    view.findsKnown = st.findsKnown;
     view.lists = st.lists;
     view.salvageKnown = st.salvageKnown;
     view.salvage = st.salvage;
@@ -948,6 +1006,7 @@ void TickPanel()
     view.topLevel = itemdb::TopGearLevel();
     view.status = status.c_str();
     view.quick = &g_keys.quick;
+    view.mark = A.marks && st.lists ? &g_keys.mark : nullptr;
     // The player's feet: int64 x, y, z with 32 fraction bits, in the client's world.
     if (auto* client = A.feet ? static_cast<uint8_t*>(GameClient()) : nullptr) {
         if (auto* world = *reinterpret_cast<uint8_t**>(client + A.clientWorld)) {
@@ -1058,18 +1117,27 @@ void TickPanel()
 #endif
     if (changes.openItems) EnterItems();
     if (changes.close) Close(" (its button)");
-    if (changes.toggled >= 0 && changes.toggled < 9) {
-        static const char* const kCommands[9] = {"/loot ", "/loot items ", "/loot corpses ", "/loot harvestables ", "/loot bosses ", "/loot bases ", "/loot salvage ", "/loot chests ", "/loot smash "};
+    if (changes.toggled >= 0 && changes.toggled < 10) {
+        static const char* const kCommands[10] = {"/loot ", "/loot items ", "/loot corpses ", "/loot harvestables ", "/loot bosses ", "/loot bases ", "/loot salvage ", "/loot chests ", "/loot smash ", "/loot quest "};
         SendChat(std::string(kCommands[changes.toggled]) + (changes.toggledOn ? "on" : "off"));
         std::lock_guard<std::mutex> lock(g_lock);
-        bool* field[9] = {&g_status.mine, &g_status.items, &g_status.corpses, &g_status.harvestables, &g_status.bosses, &g_status.bases, &g_status.salvage, &g_status.chests, &g_status.smash};
+        bool* field[10] = {&g_status.mine, &g_status.items, &g_status.corpses, &g_status.harvestables, &g_status.bosses, &g_status.bases, &g_status.salvage, &g_status.chests, &g_status.smash, &g_status.finds};
         *field[changes.toggled] = changes.toggledOn;
         g_statusChanged = true;
     }
+    if (changes.chests >= 0) {
+        const bool open = changes.chests > 0, halls = changes.chests == 2;
+        if (open && halls != st.halls) SendChat(std::string("/loot halls ") + (halls ? "on" : "off")); // first: none of them is opened in between
+        if (open != st.chests) SendChat(std::string("/loot chests ") + (open ? "on" : "off"));
+        std::lock_guard<std::mutex> lock(g_lock);
+        g_status.chests = open;
+        if (open) g_status.halls = halls;
+        g_statusChanged = true;
+    }
 #ifdef AL_DEV
-    char snap[700];
-    sprintf_s(snap, "{\"open\":true,\"panel\":true,\"known\":%s,\"lists\":%d,\"bosses\":%d,\"bases\":%d,\"radius\":%g,\"mine\":%d,\"items\":%d,\"corpses\":%d,\"harvestables\":%d,\"chests\":%d,\"smash\":%d,\"salvageKnown\":%d,\"salvage\":%d,\"rarity\":%d,\"level\":%d,\"top\":%d,\"status\":%s}",
-              st.known ? "true" : "false", st.lists, st.bosses, st.bases, st.radius, st.mine, st.items, st.corpses, st.harvestables, st.chestsKnown ? st.chests : -1, st.smashKnown ? st.smash : -1, st.salvageKnown, st.salvage, st.salvageRarity, st.salvageLevel, view.topLevel, JsonString(status).c_str());
+    char snap[760];
+    sprintf_s(snap, "{\"open\":true,\"panel\":true,\"known\":%s,\"lists\":%d,\"bosses\":%d,\"bases\":%d,\"radius\":%g,\"mine\":%d,\"items\":%d,\"corpses\":%d,\"harvestables\":%d,\"chests\":%d,\"halls\":%d,\"finds\":%d,\"smash\":%d,\"salvageKnown\":%d,\"salvage\":%d,\"rarity\":%d,\"level\":%d,\"top\":%d,\"status\":%s}",
+              st.known ? "true" : "false", st.lists, st.bosses, st.bases, st.radius, st.mine, st.items, st.corpses, st.harvestables, st.chestsKnown ? st.chests : -1, st.hallsKnown ? st.halls : -1, st.findsKnown ? st.finds : -1, st.smashKnown ? st.smash : -1, st.salvageKnown, st.salvage, st.salvageRarity, st.salvageLevel, view.topLevel, JsonString(status).c_str());
     std::lock_guard<std::mutex> lock(g_lock);
     g_testSnapshot = snap;
 #endif
@@ -1112,6 +1180,10 @@ void AutoLootPadFilter(XINPUT_GAMEPAD& pad, DWORD user)
     if (now < g_padPlayUntil.load()) {
         const inp::PadState state{pad.wButtons, pad.bLeftTrigger > XINPUT_GAMEPAD_TRIGGER_THRESHOLD, pad.bRightTrigger > XINPUT_GAMEPAD_TRIGGER_THRESHOLD};
         mask = inp::PadHideMask(g_openPad.Get(), state) | inp::PadHideMask(g_quickPad.Get(), state);
+    }
+    if (now < g_padMarkUntil.load()) {
+        const inp::PadState state{pad.wButtons, pad.bLeftTrigger > XINPUT_GAMEPAD_TRIGGER_THRESHOLD, pad.bRightTrigger > XINPUT_GAMEPAD_TRIGGER_THRESHOLD};
+        mask |= inp::PadHideMask(g_markPad.Get(), state);
     }
     pad.wButtons = hide.Apply(pad.wButtons, user, mask);
 }
@@ -1231,7 +1303,7 @@ void ShowNews(int screen)
     panel::LeftRow rows[panel::kLeftRows];
     for (auto& s : stays.list) {
         if (count == panel::kLeftRows) break;
-        rows[count++] = {s.piece.item, s.Name(), s.piece.have, s.piece.limit, s.Alpha()};
+        rows[count++] = {s.piece.item, s.Name(), s.piece.have, s.piece.limit, s.Alpha(), s.piece.find};
     }
     panel::DrawLeft(rows, count);
 }
@@ -1287,6 +1359,7 @@ void Tick()
     g_openPad.Set(g_keys.open);
     g_quickPad.Set(g_keys.quick);
     QuickKey(focused, padNow, screen);
+    Marks(screen);
     ShowNews(screen);
     if (screen == A.screenPlaying) g_padPlayUntil = GetTickCount64() + 250;
     if (pressed && !g_open && screen == A.screenPlaying)
@@ -1549,6 +1622,7 @@ bool Init()
         Log("XInput is not as expected; the game also sees the controller's Auto Loot buttons");
     // UiCommandLoop: push rbx/rbp/rsi/rdi/r12/r13/r14/r15 (13 bytes).
     g_originalLoop = reinterpret_cast<CommandLoopFn>(InstallHookChained(loop, reinterpret_cast<void*>(&CommandLoopHook), 13));
+    if (g_panelReady) marks::Init();
     if (!g_originalAppend || !g_originalPlayState || !g_originalLoop) {
         Log("hooks: could not patch the game");
         return false;
@@ -1571,6 +1645,7 @@ void LoadKeys()
     g_keys.right = inp::ReadIniBinding(ini, "window", "change_right", "NoKeys, Pad:Right", log);
     g_keys.toggle = inp::ReadIniBinding(ini, "window", "toggle", "NoKeys, Pad:A", log);
     g_keys.quick = inp::ReadIniBinding(ini, "window", "quick_toggle", "Alt+L, Pad:LB+RS", log);
+    g_keys.mark = inp::ReadIniBinding(ini, "window", "mark_item", "U, Pad:LT+Y", log);
     g_keys.previous = inp::ReadIniBinding(ini, "window", "previous_category", "NoKeys, Pad:LB", log);
     g_keys.next = inp::ReadIniBinding(ini, "window", "next_category", "NoKeys, Pad:RB", log);
     g_keys.view = inp::ReadIniBinding(ini, "window", "next_view", "NoKeys, Pad:Y", log);
@@ -1579,7 +1654,7 @@ void LoadKeys()
     GetPrivateProfileStringA("window", "language", "auto", language, sizeof(language), ini);
     lang::SetOverride(language);
     static std::string logged; // the file changes with every setting, the keys hardly ever
-    const std::string keys = inp::BindingToText(g_keys.open) + " opens the settings window, " + inp::BindingToText(g_keys.quick) + " switches auto loot on or off";
+    const std::string keys = inp::BindingToText(g_keys.open) + " opens the settings window, " + inp::BindingToText(g_keys.quick) + " switches auto loot on or off, " + inp::BindingToText(g_keys.mark) + " marks an item in the backpack";
     if (keys != logged) Log("%s", (logged = keys).c_str());
 }
 
@@ -1643,6 +1718,12 @@ extern "C" __declspec(dllexport) int AutoLootTest(const char* cmd, char* out, in
     else if (!strncmp(cmd, "icons", 5)) {
         std::lock_guard<std::mutex> lock(g_lock);
         g_testIcons = cmd + 5;
+    }
+    else if (!strncmp(cmd, "marks", 5)) { // "marks": what is marked and pointed at; "marks press": the key
+        if (strstr(cmd, "press")) marks::TestPress();
+        const std::string report = marks::Report();
+        if (out && size > 0) strncpy_s(out, size, report.c_str(), _TRUNCATE);
+        return 1;
     }
     else if (!strncmp(cmd, "items ", 6)) {
         std::lock_guard<std::mutex> lock(g_lock);

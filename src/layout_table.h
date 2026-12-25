@@ -84,6 +84,13 @@ struct Layout {
     uint64_t chatText, chatAllowed;     // a chat line's length limit; the server's "text chat is allowed" byte in the client
     uint64_t uiScreen, cameraView, cameraProjection; // of the UI root's client: the screen shown, the camera's two matrices
     uint8_t screenPlaying, screenInventory, screenMenu, screenPanel;
+    // ---- marking items in the backpack (marks.cpp) ----
+    uint8_t *itemSlot, *drawImageReal, *hintBar, *hintEntry; // doItemSlot, DrawImage behind its stub, doActionHints, doActionHint
+    uint64_t uiBindings, hintEntrySize, hintOwnText;    // the actions' bindings; a hint, and its byte "has a text of its own"
+    uint64_t slotItem, slotKey, slotSelected;           // a slot's data -> its item's id; the slot -> the key shown on it (an action bar slot's number); its style -> a controller is on it
+    uint64_t iconForbidden, iconCheck;
+    uint8_t actionTip, actionSort, actionTutorial, actionBack, screenLootChest, screenStorage;
+    bool marks, tips;
     uint64_t hintList, hintCount;       // the UI owner's key hints; the count's place after the list
     uint64_t realms;                    // the voxel world's realms, their count behind them
     uint64_t mouseScale;                // of the game's window object: how far the mouse turns the camera

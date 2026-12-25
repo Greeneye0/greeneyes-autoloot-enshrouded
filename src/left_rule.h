@@ -1,7 +1,8 @@
 #pragma once
-// What auto loot leaves lying although the player may expect it to be taken: an item at its limit, or anything at all
-// while "only your list" has nothing on it. Its player is told, once in a while for each item. What they left out on
-// purpose (an item or a category on their list, gear below their level) is no news. No game types here: tests/left_test.cpp.
+// What auto loot leaves lying although the player may expect it to be taken: an item at its limit, anything at all while
+// "only your list" has nothing on it, or a chest with a quest's object or a one-of-a-kind find in it. Its player is told,
+// once in a while for each item or chest. What they left out on purpose (an item or a category on their list, gear below
+// their level) is no news. No game types here: tests/left_test.cpp.
 #include <algorithm>
 #include <cstdint>
 #include <string>
@@ -11,9 +12,13 @@
 
 namespace left {
 
+enum class Find : uint8_t { None, Unique, Quest }; // what "Quest Finds" is about
+
 struct Left {
-    uint32_t item = 0;           // 0: whatever it is, the player's list is empty
+    uint32_t item = 0;           // 0: whatever it is, the player's list is empty, or it is a chest
     int64_t have = 0, limit = 0;
+    uint32_t chest = 0;          // the chest (its entity) that stays shut, and what for
+    Find find = Find::None;
 };
 
 inline constexpr float kNear = 5;                            // meters: only what the player stands at
@@ -38,22 +43,27 @@ public:
     {
         std::erase_if(told_, [&](const One& o) { return now - o.at >= kAgainMs; });
         for (const One& o : told_)
-            if (o.account == account && o.item == l.item && o.limit == l.limit) return false;
+            if (o.account == account && o.item == l.item && o.limit == l.limit && o.chest == l.chest) return false;
         if (told_.size() >= 1024) told_.erase(told_.begin());
-        told_.push_back({account, l.item, l.limit, now});
+        told_.push_back({account, l.item, l.limit, l.chest, now});
         return true;
     }
 
 private:
-    struct One { uint64_t account; uint32_t item; int64_t limit; uint64_t at; };
+    struct One { uint64_t account; uint32_t item; int64_t limit; uint32_t chest; uint64_t at; };
     std::vector<One> told_;
 };
 
+// "<item>:<have>:<limit>", or "chest:<entity>:<Find>", which versions before 1.4.0 leave out.
 inline std::string Line(const Left* items, int count)
 {
     std::string line(kLine);
-    for (int i = 0; i < count; ++i)
-        line += (i ? " " : "") + std::to_string(items[i].item) + ":" + std::to_string(items[i].have) + ":" + std::to_string(items[i].limit);
+    for (int i = 0; i < count; ++i) {
+        const Left& l = items[i];
+        line += i ? " " : "";
+        if (l.chest) line += "chest:" + std::to_string(l.chest) + ":" + std::to_string(static_cast<int>(l.find));
+        else line += std::to_string(l.item) + ":" + std::to_string(l.have) + ":" + std::to_string(l.limit);
+    }
     return line;
 }
 
@@ -67,6 +77,11 @@ inline bool Read(std::string_view line, std::vector<Left>& out)
         line.remove_prefix((std::min)(one.size() + 1, line.size()));
         const size_t a = one.find(':'), b = a == std::string_view::npos ? a : one.find(':', a + 1);
         uint64_t item = 0, have = 0, limit = 0;
+        if (b != std::string_view::npos && one.substr(0, a) == "chest") {
+            if (filters::detail::Number(one.substr(a + 1, b - a - 1), 0xffffffffu, item) && item && filters::detail::Number(one.substr(b + 1), 2, limit) && limit)
+                out.push_back({0, 0, 0, static_cast<uint32_t>(item), static_cast<Find>(limit)});
+            continue;
+        }
         if (b == std::string_view::npos || !filters::detail::Number(one.substr(0, a), 0xffffffffu, item) ||
             !filters::detail::Number(one.substr(a + 1, b - a - 1), INT64_MAX, have) || !filters::detail::Number(one.substr(b + 1), INT64_MAX, limit))
             continue;

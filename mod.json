@@ -2,7 +2,7 @@
     "id": "auto-loot",
     "kilnSharedFunctions": "engine",
     "name": "Greeneye's Autoloot",
-    "version": "1.3.0",
+    "version": "1.4.0",
     "dll": "auto-loot.dll",
     "side": "both",
     "api": 1,

@@ -11,6 +11,7 @@ namespace frame {
 struct MouseState {
     bool have = false; // the game has the focus, and this is where the mouse is in its window (0 to 1)
     float x = 0, y = 0;
+    float unitsX = 0, unitsY = 0; // the same in the UI's units, as a widget's place is
     bool down = false; // the left button
 };
 

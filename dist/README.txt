@@ -1,4 +1,4 @@
-GREENEYE'S AUTOLOOT  -  Enshrouded mod, version 1.3.0
+GREENEYE'S AUTOLOOT  -  Enshrouded mod, version 1.4.0
 ================================================================================
 
 Picks up loot around you on its own: loose drops, the loot on enemy corpses and, if you want,
@@ -75,6 +75,11 @@ admin. Point at a setting and the right side says what it does, how it is set an
   fiber. What needs a tool, such as trees, aloe or cabbage, is left standing.
   A wasp nest is broken open if you want its honey or its wax, and what you want of it goes
   into your bag. No clear line of sight needed.
+- Quest Finds: off at first. Objects a quest asks for, collectibles, and chests with
+  something you find nowhere else are left for you to take by hand. Some quests are only offered
+  while you have not found their object yet, such as the merchant's three Lunar New Year plants.
+  Stand at a chest that stays shut for this reason, and a message tells you so.
+  Turn it on and Harvestables and World Chests take those too.
 - Bosses and Elites: turn it off to open their loot by hand.
 - Inside Bases: turn it off to leave everything inside building zones alone, also when you stand
   outside and your radius reaches in.
@@ -121,6 +126,12 @@ What Auto Loot does not pick up stays where it is. Press E and you get it as usu
 On a controller: up and down go through a page, left and right change the column or a value,
 A adds or removes, LB and RB go through the categories, and Y changes the tab.
 
+From your backpack: point at an item in your backpack or in an open chest and press U
+(controller: hold LT and press Y). Auto Loot leaves that item from then on, and a small "no" sign
+marks it. Press U again and it is picked up again. This is the same list as above. With "Only your
+list" on, U puts the item on that list, and a check mark shows what is on it. The key is shown
+on the item's card, and among the others at the bottom of the backpack if there is room.
+
 
 CHESTS
 ------
@@ -131,6 +142,9 @@ Trapped chests are opened too, and that sets off the trap: spikes, enemies or a 
 when you are still some steps away.
 A chest that needs a lockpick is opened if you carry the right one, and that uses it up, as opening
 it by hand does. Without one it stays shut, until you have one. Lockpicks in storage do not count.
+World Chests has a third choice, Not in Halls: chests in the world are opened, and those in the
+Hollow Halls are left for you. Chests with a quest object or a unique find stay shut too, unless
+Quest Finds is on. A message at the right of the screen tells you when you stand at such a chest.
 Never opened: your own storage, chests that need a key, and the sarcophagi in the Hollow Halls that
 ask for ectoplasm.
 Once you have opened a chest yourself, Auto Loot takes what you want out of it like any other
@@ -158,6 +172,8 @@ Both must fit. It starts at Uncommon and level 10. A message at the right of the
 each piece that was salvaged, with its rarity and level.
 Only gear Auto Loot picked up itself: what you have, wear, craft, store or take out of a chest
 yourself is never touched, nor is anything the game does not let you salvage.
+One-of-a-kind finds are never salvaged, whatever their rarity and level: gear that lies in one
+chest only, or that the game's journal tells of, such as the Golden War Hero Axe.
 Salvaged gear is gone for good.
 
 
@@ -170,6 +186,8 @@ CHAT COMMANDS
     /loot items on|off             loose loot
     /loot corpses on|off
     /loot chests on|off            chests in the world
+    /loot halls on|off             of those, the ones in the Hollow Halls too
+    /loot quest on|off             quest objects and unique finds
     /loot smash on|off             barrels, crates, jars and furniture
     /loot harvestables on|off
     /loot bosses on|off
@@ -185,8 +203,8 @@ FILES
 -----
 In greeneye\auto-loot, made by the mod:
 - autoloot.ini: what players who have not changed anything start with, and your keys under
-  [window]: hotkey, quick_toggle and the window's controller buttons. enabled = false turns
-  Auto Loot off for everyone.
+  [window]: hotkey, quick_toggle, mark_item and the window's controller buttons.
+  enabled = false turns Auto Loot off for everyone.
 - autoloot-items.txt: every player's settings, item list, limits and salvage settings (on
   whatever runs the world).
 - autoloot.log: what Auto Loot did, handy for bug reports.
@@ -195,7 +213,7 @@ In greeneye\auto-loot, made by the mod:
 KILN
 ----
 Kiln is optional, and the ZIP is the same with and without it. With Kiln, Auto Loot's settings
-and its two keys also show up in Kiln's own settings pages. Your item list, its categories and the
+and its three keys also show up in Kiln's own settings pages. Your item list, its categories and the
 limits of single items are at the end of that page, under Items and Limits. Everything works the
 same without it.
 
@@ -227,11 +245,27 @@ THANKS
 - Lomack, for helping test.
 - cw, for the wild plant list of Auto Loot Plus.
 - FWSWBN and hynotes, for the idea to smash barrels and furniture.
+- AM1908, for the quest that auto looting could break, and the ideas for chests.
 - The players who wrote what they would like an auto loot mod to do.
 
 
 CHANGES
 -------
+1.4.0
+- New: mark items in your backpack. Point at one and press U (controller: hold LT and press Y),
+  and Auto Loot leaves that item from then on. Marked items show a small sign; press U again to
+  undo. It works in open chests too, and you can set your own key and button.
+- New: Quest Finds. Objects a quest asks for, collectibles and one-of-a-kind finds are now left
+  for you, also in chests: taking a quest's object too early can cost you the quest. Switch it on
+  if you want them picked up as before. Reported by AM1908.
+- When a chest stays shut because of Quest Finds, a message tells you so as you stand at it.
+- One-of-a-kind finds are never salvaged, whatever your salvage settings. Suggested by AM1908.
+- New: World Chests has a third choice, Not in Halls, which leaves the chests in the Hollow Halls
+  to you. Suggested by AM1908.
+- The settings window now says what each choice does, Off, On or Not in Halls, and marks the one
+  you picked.
+- On a server, Quest Finds, Not in Halls and the protection from salvaging need 1.4.0 there.
+
 1.3.0
 - New: Smash Objects breaks barrels, crates, jars, sacks and furniture within your radius and
   picks up what falls out, if your list and your limits want it. Nothing in or right next to a

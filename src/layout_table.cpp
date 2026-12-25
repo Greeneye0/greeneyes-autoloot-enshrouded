@@ -377,6 +377,11 @@ void ResolveClient(layout::Table& t)
     t.Declare("bar", "the game's scroll bar in the item window");
     t.Declare("rarities", "the game's words and colors for rarities");
     t.Declare("frames", "the window's input read once a frame");
+    t.Declare("marks", "marking items in the backpack for auto loot to leave");
+    t.Declare("tips", "the key hint for marking an item");
+    t.Requires("marks", "window");
+    t.Requires("marks", "picker");
+    t.Requires("tips", "marks");
     t.Requires("picker", "items,panel");
     const char* INFO = "keen::ItemInfo";
     A.itemName = t.Field("item.name", "picker", INFO, "name");
@@ -387,7 +392,7 @@ void ResolveClient(layout::Table& t)
               "the UI root's loads disagree or were not found");
     // BeginWidget loads the context from the root; drawing an image does nothing unless the context is in the drawing pass
     A.uiContext = t.Code1("ui.root.context", "frames", "40 53 48 83 EC 20 48 8B 05 ?? ?? ?? ?? 48 8B D9 45 33 C0 48 8B 48 ??", 22, 1, 8, 0x7f);
-    uint8_t* image = t.Function("fn.DrawImage", "frames", "4D 8B 09 45 8B 00 E9 ?? ?? ?? ?? CC");
+    uint8_t* image = t.Function("fn.DrawImage", "frames,marks", "4D 8B 09 45 8B 00 E9 ?? ?? ?? ?? CC");
     uint8_t* target = nullptr;
     if (image) {
         int32_t rel = 0;
@@ -398,7 +403,43 @@ void ResolveClient(layout::Table& t)
     constexpr char kDraws[] = "48 8B 41 08 48 8B 48 50 48 8B 49 18 48 85 C9 74 ?? 83 79 ?? ?? 75 ??";
     A.uiPass = t.At("ui.context.pass", "frames", target, 0, kDraws, 19, 1, 1, 0x7f);
     A.uiDrawPass = t.At("ui.pass.draw", "frames", target, 0, kDraws, 20, 1, 1, 16);
+    A.drawImageReal = target;
+    t.Derived("fn.DrawImageReal", "marks", target && t.CountIn(target, layout::Table::PatternLength(kDraws), kDraws) == 1 ? int64_t(target - t.Src().base) : -1, "DrawImage's stub leads to other code");
     const char* B = "keen::FbUiBundle";
+
+    // ---- marking items in the backpack ----
+    A.itemSlot = t.Function("fn.ItemSlot", "marks", "48 8B C4 55 41 57 48 8D A8 D8 FD FF FF");
+    // A number read at the one place inside a found function whose code looks like this.
+    const auto inside = [&](const char* name, const char* feature, uint8_t* fn, size_t length, const char* code, int index, int width, uint64_t lo, uint64_t hi) {
+        uint8_t* at = nullptr;
+        if (!fn || t.CountIn(fn, length, code, &at) != 1) at = nullptr;
+        return t.At(name, feature, at, 0, code, index, width, lo, hi);
+    };
+    A.slotItem = inside("ui.itemSlot.item", "marks", A.itemSlot, 0x400, "49 8B 07 44 39 70 ?? 0F 85", 6, 1, 4, 0x40);                          // is it empty
+    A.slotKey = inside("ui.itemSlot.key", "marks", A.itemSlot, 0x1600, "48 8B 4F ?? 45 33 E4 48 85 C9 74 ?? E8", 3, 1, 4, 0x40);               // is there a key to show on it
+    A.slotSelected = inside("ui.itemSlot.selected", "marks", A.itemSlot, 0x1200, "45 38 B5 ?? ?? ?? ?? 0F 84 ?? ?? ?? ?? B2 04", 3, 4, 0x40, 0x200); // a controller is on it: its glow
+    A.iconForbidden = t.FieldIn("bundle.forbidden", "marks", B, "keen::FbUiGenericIcons", "forbidden");
+    A.iconCheck = t.FieldIn("bundle.checkmark", "marks", B, "keen::FbUiGenericIcons", "checkmark");
+    A.screenLootChest = uint8_t(t.Enum("screen.ReadOnlyLootChest", "marks", "keen::HudScreenType", "ReadOnlyLootChest"));
+    A.screenStorage = uint8_t(t.Enum("screen.StorageChest", "marks", "keen::HudScreenType", "StorageChest"));
+    constexpr char kBarOptions[] = "44 38 03 74 ?? C7 45 ?? 00 00 20 41 44 38 43 01 74"; // a row (+0), and a filled one (+1), which spaces its hints itself
+    A.hintBar = t.Function("fn.HintBar", "tips", "48 89 5C 24 20 55 56 57 41 54 41 55 48 8D 6C 24 C9 48 81 EC B0 00 00 00");
+    t.Check("fn.HintBar", A.hintBar && t.CountIn(A.hintBar, 0xa0, kBarOptions) == 1, "its options are read differently");
+    {
+        uint8_t* body = t.Src().find ? t.Src().find("48 81 EC ?? ?? 00 00 F6 41 1A 04") : nullptr;
+        A.hintEntry = body ? t.FunctionOf(body) : nullptr;
+        t.Derived("fn.HintEntry", "tips", A.hintEntry ? int64_t(A.hintEntry - t.Src().base) : -1, body ? "no function entry" : "signature not found");
+        A.hintOwnText = inside("hint.ownText", "tips", A.hintEntry, 0x200, "38 5F ?? 74 0C 0F 11 65 ?? 88 5D", 2, 1, 0x38, 0x7f);
+    }
+    A.uiBindings = t.Code("ui.bindings", "tips", "8D 82 ?? ?? ?? ?? 0F 10 00 48 8D 54 24 40", 2, "8D 81 ?? ?? ?? ?? 0F 10 00 48 8D 4C 24 20", 2, 0x1000, 0x100000);
+    const uint64_t record = t.Code1("hint.record", "tips", "48 69 C8 ?? ?? 00 00 49 8D 40 10 48 03 C1 49 83 38 00 48 0F 45 C8 48 8D 81", 3, 4, 0x40, 0x1000);
+    t.Check("hint.record", record == 0xc4, "an action's binding is laid out differently (game_hints.h)");
+    const char* ACTION = "keen::input_mapping::runtime::UiActionId";
+    A.actionTip = uint8_t(t.Enum("action.OpenServerFilter", "tips", ACTION, "OpenServerFilter")); // (does nothing in a world)
+    A.actionSort = uint8_t(t.Enum("action.SortBackpack", "tips", ACTION, "SortBackpack"));
+    A.actionTutorial = uint8_t(t.Enum("action.ShowTutorial", "tips", ACTION, "ShowTutorial"));
+    A.actionBack = uint8_t(t.Enum("action.Back", "tips", ACTION, "Back"));
+
     A.fill = t.FieldIn("bundle.fill", "panel", B, "keen::FbUiGradients", "whiteToBlackTest");
     A.flame = t.FieldIn("bundle.flameIcon", "panel", B, "keen::FbUiIcons", "flameIcon");
     A.outline = t.FieldIn("bundle.outline", "trim", B, "keen::FbUiMenu", "basicWidgetHighlightOutline");
@@ -449,11 +490,13 @@ void ResolveClient(layout::Table& t)
 
     // a hovered setting adds a key hint to the UI owner's list of 16, which only the screens with a hint bar empty: the
     // window drops its own again. Without this the list runs over, so no such window then.
-    const uint64_t entry = t.Code1("ui.hint.entry", "panel", "48 FF C6 49 83 C6 ?? 49 3B 74 24 08", 6, 1, 0x40, 0x80);
+    const uint64_t entry = t.Code1("ui.hint.entry", "panel,tips", "48 FF C6 49 83 C6 ?? 49 3B 74 24 08", 6, 1, 0x40, 0x80);
     A.hintList = t.Code1("ui.hint.list", "panel", "8D ?? ?? ?? ?? ?? 48 05 ?? ?? 01 00 4C 89", 2);
     const uint64_t count = t.Code("ui.hint.count", "panel", "8D 86 ?? ?? ?? ?? 4D 85 FF 48 0F 45 C8", 2, "8D 81 ?? ?? ?? ?? 48 0F 45 D0 44 88 2A", 2);
     t.Check("ui.hint.count", count == A.hintList + 16 * entry, "the count byte is not after 16 entries");
     A.hintCount = count - A.hintList;
+    A.hintEntrySize = entry;
+    t.Check("hint.ownText", A.hintOwnText < entry, "behind the hint's end");
 
     A.ring = t.On("ring");
     A.window = t.On("window");
@@ -471,6 +514,8 @@ void ResolveClient(layout::Table& t)
     A.button = t.On("button");
     A.typing = t.On("typing");
     A.frames = t.On("frames");
+    A.marks = t.On("marks");
+    A.tips = t.On("tips");
 }
 
 } // namespace al_layout

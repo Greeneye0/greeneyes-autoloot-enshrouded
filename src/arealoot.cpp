@@ -41,6 +41,7 @@
 #include "chat.h"
 #include "ecs.h"
 #include "crop_rule.h"
+#include "finds.h"
 #include "growth_data.h"
 #include "itemdb.h"
 #include "layout_table.h"
@@ -108,6 +109,23 @@ uint8_t* NewEvent(uint64_t* ctx, uint32_t type, const al_layout::Event& e, uint3
     return at;
 }
 
+// What the game has to note for whoever takes something: quest steps, collections, map pieces. Its own function, which reads the
+// object's KnowledgeTrigger (also one the scene gave it) and leaves out the steps other things count for.
+void KnowledgeOf(uint64_t* ctx, uint32_t host, uint8_t* out)
+{
+    struct { uint8_t* ops; uint64_t count; } ops{out, A.lootKnowledgeCount};
+    g_knowledgeOps(&ops, reinterpret_cast<void*>(ctx[0]), ctx[A.ctxKnowledge], host);
+}
+
+// Taking it is a step of a quest or a piece of a collection. People only offer many of the quests as long as nobody has
+// what they are about: gathered in passing, the quest never comes up.
+bool QuestMarked(uint64_t* ctx, uint32_t entity)
+{
+    alignas(8) uint8_t ops[512] = {}; // (32 of them at most, LayoutTable; 12 bytes each)
+    KnowledgeOf(ctx, entity, ops);
+    return std::any_of(std::begin(ops), std::end(ops), [](uint8_t b) { return b != 0; });
+}
+
 // "Loot all". Without bypass the game's lock and interaction checks still apply: it only goes to whoever it let in.
 bool LootEvent(uint64_t* ctx, uint32_t guest, uint32_t host, uint32_t offer, bool bypass);
 
@@ -131,8 +149,7 @@ bool LootEvent(uint64_t* ctx, uint32_t guest, uint32_t host, uint32_t offer, boo
     if (!e) return false;
     e[A.lootAll] = 1;
     e[A.lootBypass] = bypass;
-    struct { uint8_t* ops; uint64_t count; } ops{e + A.lootKnowledge, A.lootKnowledgeCount};
-    g_knowledgeOps(&ops, reinterpret_cast<void*>(ctx[0]), ctx[A.ctxKnowledge], host);
+    KnowledgeOf(ctx, host, e + A.lootKnowledge);
     return true;
 }
 
@@ -144,6 +161,11 @@ constexpr uint32_t kPickVerb = 0x02e92eeb;    // Pick prompt on the mushroom.
 constexpr uint32_t kCollectVerb = 0x9095e8bd; // Collect prompt on the plant by the base.
 constexpr uint32_t kTearOutVerb = 0x2cbee107; // Tear out prompt on dried-up plants (plant fiber); seedlings offer Repot.
 constexpr uint32_t kActor = 0x009e8b34;       // keen::ecs::Actor
+constexpr uint32_t kOnSurface = Id("keen::ecs::DynamicAttachToSurface"); // what barrels and furniture stand by, and only the server knows
+
+// A world hosted in the game runs the system twice: in the server's world, and in the player's copy of it, which doesn't know
+// what the scene wrote on a thing (its quest, its loot node). Only the first can tell what may be opened or gathered.
+bool ServerWorld(uint64_t* ctx) { return TypeIndex(ctx, kOnSurface) != 0xffff; }
 
 // Other offer verbs, logged once each (to find the ones still worth gathering).
 void NoteVerb(uint32_t verb, uint32_t entity, float distance)
@@ -401,7 +423,8 @@ void Note(uint64_t account, const left::Left& what)
     if (!account || g_left.size() >= 64 || !g_leftTold.Due(account, what, now)) return;
     g_left.push_back({account, what, now});
     g_anyLeft = true;
-    if (what.item) Log("loot: item %u stays, %lld of it with a limit of %lld (account %llX)", what.item, what.have, what.limit, account);
+    if (what.chest) Log("loot: account %llX is told of chest e%u: %s", account, what.chest, what.find == left::Find::Quest ? "a quest's" : "one of a kind");
+    else if (what.item) Log("loot: item %u stays, %lld of it with a limit of %lld (account %llX)", what.item, what.have, what.limit, account);
     else Log("loot: nothing is taken for account %llX: only what is on their list, and it is empty", account);
 }
 
@@ -448,6 +471,13 @@ void NoteLeft(uint64_t* ctx, const Judge& judge, uint32_t entity, const uint32_t
     if (!StandsAt(ctx, entity)) return;
     for (int i = 0; i < count; ++i)
         if (items[i]) NoteLeft(judge, items[i]);
+}
+
+// Of a chest that stays shut because of what is in it, while nobody has opened it.
+void NoteChest(uint64_t* ctx, const Judge& judge, uint32_t chest, const uint8_t* offer, left::Find find)
+{
+    if (U32(offer + A.offerAccepted) || Component(ctx, chest, Id("keen::ecs::RandomLootLock")) || !StandsAt(ctx, chest)) return;
+    Note(judge.account, {0, 0, 0, chest, find});
 }
 
 int TakeLeft(uint64_t account, left::Left* out, int max)
@@ -1442,6 +1472,27 @@ bool WorldChest(uint64_t* ctx, uint32_t entity)
            !Component(ctx, entity, kActor);
 }
 
+// Something for the player's own hands, unless they say otherwise: a quest's object, or the only place something is found.
+left::Find FindAt(uint64_t* ctx, uint32_t entity)
+{
+    if (const uint8_t* node = Component(ctx, entity, Id("keen::ecs::SceneLootNodeId")))
+        if (std::binary_search(std::begin(kFinds), std::end(kFinds), *reinterpret_cast<const uint32_t*>(node + A.lootNode))) return left::Find::Unique;
+    return QuestMarked(ctx, entity) ? left::Find::Quest : left::Find::None;
+}
+bool IsFind(uint64_t* ctx, uint32_t entity) { return FindAt(ctx, entity) != left::Find::None; }
+
+// The Hollow Halls lie in a corner of the world of their own (the map mod's halls.inl draws the same line).
+constexpr float kHallsMaxX = 2700, kHallsMinZ = 7900;
+bool InHollowHalls(uint64_t* ctx, uint32_t entity)
+{
+    const uint8_t* t = Component(ctx, entity, kStaticTransform);
+    if (!t) t = Component(ctx, entity, kCurrentTransform);
+    if (!t) return false;
+    int64_t p[3];
+    memcpy(p, t, sizeof(p));
+    return p[0] * 2.3283064e-10f < kHallsMaxX && p[2] * 2.3283064e-10f > kHallsMinZ;
+}
+
 // The lock itself stands in the chest's template; what has changed about it is the entity's (DynamicInteractionLock, the same
 // component number: looked up on the entity, InteractionLock gives that one).
 const uint8_t* LockOf(uint64_t* ctx, uint32_t entity)
@@ -1561,6 +1612,41 @@ int WalkChests(uint64_t* ctx, uint32_t* out, int max)
     } __except (EXCEPTION_EXECUTE_HANDLER) {
         return -2;
     }
+}
+// "/loot salvage test finds": which of all things with a prompt in the host's world are left as a quest's or unique, and what
+// the rule for the Hollow Halls says. Takes nothing.
+std::atomic<bool> g_lookAtFinds{false};
+void LookAtFinds(uint64_t* ctx)
+{
+    auto pos = reinterpret_cast<int64_t*>(ctx[A.ctxPosition]);
+    if (!pos || !g_lookAtFinds.exchange(false)) return;
+    static uint8_t entries[16384 * 16];
+    QueryList list{entries, 0, 16384, nullptr, 0};
+    const float x = pos[0] * 2.3283064e-10f, y = pos[1] * 2.3283064e-10f, z = pos[2] * 2.3283064e-10f;
+    if (!WalkOffers(ctx, list, x, y, z, 20000)) return;
+    LARGE_INTEGER from, to, frequency;
+    QueryPerformanceFrequency(&frequency);
+    int quests = 0, finds = 0, halls = 0;
+    std::map<std::string, int> kinds;
+    QueryPerformanceCounter(&from);
+    std::vector<std::pair<uint32_t, bool>> left;
+    for (uint64_t i = 0; i < std::min<uint64_t>(list.count, 16384); ++i) {
+        uint32_t e;
+        memcpy(&e, entries + i * 16, 4);
+        const bool quest = QuestMarked(ctx, e);
+        quests += quest, halls += InHollowHalls(ctx, e);
+        if (quest || IsFind(ctx, e)) left.push_back({e, quest}), finds += !quest;
+    }
+    QueryPerformanceCounter(&to);
+    for (const auto& [e, quest] : left) {
+        char name[160] = "?";
+        TemplateName(ctx, e, name, sizeof(name));
+        const auto* offer = static_cast<const uint8_t*>(Component(ctx, e, kInteractionRuntime));
+        ++kinds[std::string(quest ? "quest  " : "unique ") + (offer && Offered(offer) ? "offered " : "off     ") + (WorldChest(ctx, e) ? "chest " : "      ") + name];
+    }
+    Log("finds: %llu things with a prompt: %d a quest's, %d unique, %d in the Hollow Halls; looked at in %.0f us", static_cast<unsigned long long>(list.count), quests, finds, halls,
+        (to.QuadPart - from.QuadPart) * 1e6 / frequency.QuadPart);
+    for (const auto& [line, n] : kinds) Log("finds: %3d x %s", n, line.c_str());
 }
 // "/loot salvage test reach": how far out the host has things to loot, and what one search costs at each radius. Takes nothing.
 std::atomic<bool> g_lookAtReach{false};
@@ -1689,7 +1775,7 @@ void LootInteractions(uint64_t* ctx, const std::shared_ptr<const Judge>& judged)
     auto writer = reinterpret_cast<uint8_t*>(ctx[A.ctxWriter]);
     if (!world || !pos || !writer) return;
     uint32_t player=0; g_entityIdOf(world,&player);
-    if (!player || player>=1024) return;
+    if (!player || player>=1024 || !ServerWorld(ctx)) return;
     // Two steps, as pressing E: accept the offer (the game then stores the accepted id
     // and opens the next one), and loot with the id the game accepted. Both in one tick,
     // the loot carried an id not yet accepted and was rejected. Accepted offers are checked every
@@ -1700,6 +1786,9 @@ void LootInteractions(uint64_t* ctx, const std::shared_ptr<const Judge>& judged)
         auto offer=Component(ctx,target,kInteractionRuntime);
         if(!offer || U32(offer+A.offerAccepted)!=waiting[k].offer)continue;
         if(AlreadyTaken(ctx,target)){ForgetAccepted(target);continue;}
+        // What the scene hides in it (a quest's item, a collectible) is only put there once the offer is accepted, as with
+        // corpses: looted at once, it would still be empty, and the quest's step would not count.
+        if(GetTickCount64()-waiting[k].at<kSearchSettleMs && Component(ctx,target,Id("keen::ecs::RandomLoot")))continue;
         if(BreaksOpen(ctx,target)){
             // As the player's own Harvest of it does (interaction_toggle_new 2ab2d0 answers it, once per event).
             if(!NewEvent(ctx,kToggleInteractionEvent,A.toggle,player,target,waiting[k].offer))return;
@@ -1736,6 +1825,12 @@ void LootInteractions(uint64_t* ctx, const std::shared_ptr<const Judge>& judged)
         auto offer=Component(ctx,target,kInteractionRuntime);
         if(!(distanceSquared<=r*r) || !offer || !Offered(offer) || InBaseLeftAlone(ctx,judge,target))continue;
         if(chests && WorldChest(ctx,target)){
+            if(!judge.how.on[filters::kHalls] && InHollowHalls(ctx,target))continue;
+            if(const left::Find find=judge.how.on[filters::kFinds]?left::Find::None:FindAt(ctx,target);find!=left::Find::None){
+                LogLoot(ctx,"chest left to the player, quest or unique find:",target,0);
+                NoteChest(ctx,judge,target,offer,find);
+                continue;
+            }
             if(!LootChest(ctx,target,offer,player,judged))return;
             continue;
         }
@@ -1767,6 +1862,10 @@ void LootInteractions(uint64_t* ctx, const std::shared_ptr<const Judge>& judged)
         // A mushroom is a loose item with a Pick prompt: the item itself, not a yield.
         const uint32_t loose=LooseItem(ctx,target);
         if(!(loose?judge.Takes(loose,LoosePiece(ctx,target,loose)):YieldWanted(guid,judge)) || AlreadyTaken(ctx,target))continue;
+        if(!judge.how.on[filters::kFinds] && IsFind(ctx,target)){
+            NoteTemplate(guid,target,sqrtf(distanceSquared),"quest or unique find, left to the player");
+            continue;
+        }
         if(AcceptedByUs(target) || !Due(target,0,judge.bag?judge.bag->sum:0))continue;
         const uint32_t offerId=U32(offer+A.offerId);
         // Accepted by the player: the loot is only handed over to whoever accepted (the offer remembers who).
@@ -1783,7 +1882,6 @@ void LootInteractions(uint64_t* ctx, const std::shared_ptr<const Judge>& judged)
 // loot). They go by the target and the flag of a hit that breaks, so the mod reports such a hit, with nobody behind it: no
 // damage, no noise, nobody's weapon wears, no enemy hears of it. The object's own sound and dust come with it, as in the game.
 constexpr uint32_t kHitEvent = Id("keen::ecs::HitEvent");
-constexpr uint32_t kOnSurface = Id("keen::ecs::DynamicAttachToSurface"); // what all of them have, and only the server knows
 constexpr int kBreakAtOnce = 2;       // a scan: they go one after the other
 constexpr int kThings = 256;          // the nearest ones looked at
 constexpr float kBeyond = 3.0f;       // meters: what stands at the edge of the radius may carry something beyond it
@@ -1816,7 +1914,7 @@ bool Breaks(uint64_t* ctx, uint32_t entity)
     if (!record || !ecs::TemplatePart(record, TypeIndex(ctx, Id("keen::ecs::Destructible")))) return false;
     for (const uint32_t never : {Id("keen::ecs::DisableDestructible"), Id("keen::ecs::DynamicDissolve"), Id("keen::ecs::DynamicMiningNode"), kInteractionRuntime, kActor})
         if (Component(ctx, entity, never)) return false;
-    return true;
+    return !QuestMarked(ctx, entity); // (none is today; a quest of tomorrow's may want one whole)
 }
 
 bool BreakEvent(uint64_t* ctx, uint32_t entity, const Breakable& kind, const breaking::Box& box, const float* me)
@@ -1911,7 +2009,7 @@ void BreakThings(uint64_t* ctx, const Judge& judge)
     const ULONGLONG now = GetTickCount64();
     if (now < next[player]) return;
     next[player] = now + 500;
-    if (TypeIndex(ctx, kOnSurface) == 0xffff) return; // (the game's search doesn't ask whether it knows the kind)
+    if (!ServerWorld(ctx)) return; // (the game's search doesn't ask whether it knows the kind)
     const uint32_t bags = judge.bag ? judge.bag->sum : 0;
     {
         std::lock_guard<std::mutex> lock(g_brokenLock);
@@ -2389,7 +2487,7 @@ void SystemBody(uint64_t* ctx, char collecting)
     if (hosted) stock::Step(ctx);
 #ifdef AL_DEV
     if (hosted && g_lookAtCrops.load()) LookAtCrops(ctx);
-    if (hosted) LookAtChests(ctx), LookAtReach(ctx);
+    if (hosted) LookAtChests(ctx), LookAtReach(ctx), LookAtFinds(ctx);
 #endif
     lists::Watch();
     uint32_t player = 0;
@@ -2610,7 +2708,7 @@ struct Settings {
     filters::Looting usual;
 };
 Settings g_settings;
-constexpr const char* kIniKeys[filters::kWays] = {"items", "corpses", "harvestables", "bosses", "bases", "chests", "smashing"}; // as filters::Way
+constexpr const char* kIniKeys[filters::kWays] = {"items", "corpses", "harvestables", "bosses", "bases", "chests", "smashing", "hallchests", "questfinds"}; // as filters::Way
 char g_iniPath[MAX_PATH];
 
 // autoloot.ini in the data folder: next to the exe standalone, greeneye\auto-loot\ under the
@@ -2717,7 +2815,7 @@ std::string Describe(uint64_t sender)
               filters::Meters(how.radius).c_str(), on(filters::kLoose), on(filters::kCorpses),
               how.on[filters::kLoose] && !g_settings.instant ? " (pulled in)" : "");
     std::string s = std::string(buf) + " Harvestables " + on(filters::kHarvestables) + ". Inside bases " + on(filters::kBases) + ". Bosses " +
-                    on(filters::kBosses) + (A.chests ? std::string(". Chests ") + on(filters::kChests) : std::string()) +
+                    on(filters::kBosses) + (A.chests ? std::string(". Chests ") + on(filters::kChests) + ". Hall chests " + on(filters::kHalls) : std::string()) + ". Quest finds " + on(filters::kFinds) +
                     (A.breaking ? std::string(". Smashing ") + on(filters::kBreak) : std::string()) + ". Limit " + limit(filters::kDefaultLimit) + ".";
     s += OptedOut(sender) ? " Yours: off." : " Yours: on.";
     if (own->limit != filters::kUnset) s += " Your limit: " + limit(own->limit) + ".";
@@ -2762,7 +2860,7 @@ std::string Command(const char* args, uint64_t sender)
         return Describe(sender);
     if (!_stricmp(a, "help"))
         return "[Auto Loot] Your own settings: /loot on|off, /loot <1-50> (radius), /loot items on|off, /loot corpses on|off, /loot harvestables on|off, "
-               "/loot chests on|off, /loot smash on|off, /loot bosses on|off, /loot bases on|off, /loot limit <number>|none, /loot salvage on|off, /loot salvage <rarity> <level>, /loot gear <level>|any. "
+               "/loot chests on|off, /loot halls on|off (their chests), /loot quest on|off (quest and unique finds), /loot smash on|off, /loot bosses on|off, /loot bases on|off, /loot limit <number>|none, /loot salvage on|off, /loot salvage <rarity> <level>, /loot gear <level>|any. "
                "Your item list: Shift+L.";
     if (!sender)
         return "[Auto Loot] could not tell who you are; try again in a moment.";
@@ -2796,6 +2894,11 @@ std::string Command(const char* args, uint64_t sender)
                 g_near = std::clamp(static_cast<float>(atof(strstr(args, c) + strlen(c))), left::kNear, 50.0f);
                 return "[Auto Loot] test near " + std::to_string(g_near);
             }
+            if (!_stricmp(c, "chest")) { // "salvage test chest <1 unique, 2 quest>": the message alone
+                static uint32_t made = 0;
+                Note(sender, {0, 0, 0, 0xfffff000u + ++made, atoi(strstr(args, " chest") + 6) == 2 ? left::Find::Quest : left::Find::Unique});
+                return "[Auto Loot] test chest";
+            }
             if (!_stricmp(c, "reach")) {
                 g_lookAtReach = true;
                 return "[Auto Loot] measuring; see autoloot.log";
@@ -2812,6 +2915,10 @@ std::string Command(const char* args, uint64_t sender)
             if (!_stricmp(c, "smash")) {
                 g_lookAtThings = 16;
                 return "[Auto Loot] looking at what could be smashed; see autoloot.log";
+            }
+            if (!_stricmp(c, "finds")) {
+                g_lookAtFinds = true;
+                return "[Auto Loot] looking for quest and unique finds; see autoloot.log";
             }
             if (!_stricmp(c, "chests")) {
                 g_lookAtChests = true;
@@ -2856,6 +2963,8 @@ std::string Command(const char* args, uint64_t sender)
     else if (is({"bases", "base", "home"})) way = filters::kBases;
     else if (is({"chests", "chest", "containers"})) way = filters::kChests;
     else if (is({"smash", "smashing", "break", "barrels", "furniture"})) way = filters::kBreak;
+    else if (is({"halls", "hall", "hallchests", "hollowhalls"})) way = filters::kHalls;
+    else if (is({"quest", "quests", "finds", "questfinds", "unique"})) way = filters::kFinds;
     if (way < 0)
         return "[Auto Loot] unknown command. /loot help";
     const bool now = filters::With(lists::Of(sender)->choices, lists::Usual()).on[way];

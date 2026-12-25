@@ -60,14 +60,16 @@ inline bool Salvages(const Salvage& s, int rarity, int level)
 }
 
 // What auto loot does, and how far it reaches.
-enum Way { kLoose, kCorpses, kHarvestables, kBosses, kBases, kChests, kBreak, kWays };
+// kHalls: of the chests, those in the Hollow Halls too. kFinds: what a quest asks for and what is found nowhere else, wherever
+// it stands or lies; off: it is left for the player's own hands.
+enum Way { kLoose, kCorpses, kHarvestables, kBosses, kBases, kChests, kBreak, kHalls, kFinds, kWays };
 struct WayName { char token; const char* line; }; // in a token, and in the file
-inline constexpr WayName kWayNames[kWays] = {{'L', "loose loot"}, {'C', "corpses"}, {'H', "harvestables"}, {'B', "bosses"}, {'I', "inside bases"}, {'X', "chests"}, {'S', "smashing"}};
+inline constexpr WayName kWayNames[kWays] = {{'L', "loose loot"}, {'C', "corpses"}, {'H', "harvestables"}, {'B', "bosses"}, {'I', "inside bases"}, {'X', "chests"}, {'S', "smashing"}, {'D', "hollow halls chests"}, {'Q', "quest and unique finds"}};
 constexpr int kMinRadius = 10, kMaxRadius = 500; // in tenths of a meter, as everywhere here
 
 struct Looting {
     int radius = 50;
-    bool on[kWays] = {true, true, false, true, true, false, false};
+    bool on[kWays] = {true, true, false, true, true, false, false, true, false};
     float Meters() const { return radius * 0.1f; }
     bool operator==(const Looting&) const = default;
 };
@@ -214,7 +216,7 @@ inline bool Takes(const Player& p, uint32_t item, int category, bool currency, i
 //   S+ S- SR2 SL10 SL0    salvaging looted gear: on, off, the highest rarity (0..4) and level (0: any)
 //   WR75 WR.              how auto loot works: the radius in tenths of a meter, or the host's again
 //   WL+ WL- WL.           loose loot on, off, the host's; WC corpses, WH harvestables, WB bosses, WI inside bases, WX chests,
-//                         WS smashing barrels, crates and furniture
+//                         WS smashing barrels, crates and furniture, WD chests in the Hollow Halls, WQ quest and unique finds
 //   D1000                 what the limit is for players who set none (only in a list: the host's to say)
 //   X                     forget everything (the player's list starts over)
 
@@ -525,7 +527,8 @@ struct Store {
             "# Greeneye's Autoloot: every player's own settings, which items it takes for them, and how many. Its window (Shift+L) writes\n"
             "# this file.\n"
             "#   radius = 7.5               how far it reaches, 1 to 50 meters\n"
-            "#   loose loot = on            and corpses, harvestables, bosses (elites too), inside bases, chests, smashing: on or off\n"
+            "#   loose loot = on            and corpses, harvestables, bosses (elites too), inside bases, chests, hollow halls chests,\n"
+            "#                              smashing, quest and unique finds: on or off\n"
             "#   others = leave             take only what is listed\n"
             "#   limit = 500                stop each item at 500 (backpack and all bases' storage together); none: no limit.\n"
             "#                              Runes and other currency have no limit, except one of their own: item <id> = 5000\n"

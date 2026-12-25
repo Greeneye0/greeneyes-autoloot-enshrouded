@@ -143,6 +143,9 @@ int main()
         Check(With(p.choices, host) == mine, "what is not understood changes nothing");
         Check(!Looting{}.on[kBreak] && Edit(p, "WS+") && With(p.choices, host).on[kBreak] && !With(p.choices, host).on[kChests], "smashing is off until the player switches it on");
         Check(Edit(p, "WS.") && !With(p.choices, host).on[kBreak], "and off again");
+        Check(Looting{}.on[kHalls] && !Looting{}.on[kFinds], "chests in the halls are opened, quest and unique finds left, until the player says otherwise");
+        Check(Edit(p, "WD-") && Edit(p, "WQ+") && !With(p.choices, host).on[kHalls] && With(p.choices, host).on[kFinds], "each on its own");
+        Check(p.choices.on[kHarvestables] == Rule::Leave && p.choices.on[kChests] == Rule::None, "and nothing else with them");
         Check(Edit(p, "WX+") && With(p.choices, host).on[kChests] && !With(p.choices, host).on[kHarvestables], "chests on, for this player alone");
         Player q;
         int64_t server = 0;
@@ -156,11 +159,12 @@ int main()
         r.Parse(s.Text());
         Check(r.players[7].choices == p.choices && r.players[8].choices == s.players[8].choices && r.players[7].kept.empty(), "read back from the file, each their own");
         Check(r.Text() == s.Text(), "and written the same again");
-        r.Parse("[7]\nradius = 7.5\nloose loot = off\ninside bases = on\nchests = on\nsmashing = on\ncorpses = maybe\n[8]\nradius = 90\n[b]\nradius = 50\n[9]\nradius = 0.2\n[a]\nradius = far\n");
+        r.Parse("[7]\nradius = 7.5\nloose loot = off\ninside bases = on\nchests = on\nsmashing = on\nhollow halls chests = off\nquest and unique finds = on\ncorpses = maybe\n[8]\nradius = 90\n[b]\nradius = 50\n[9]\nradius = 0.2\n[a]\nradius = far\n");
         Check(r.players[7].choices.radius == 75 && r.players[7].choices.on[kLoose] == Rule::Leave && r.players[7].choices.on[kBases] == Rule::Take && r.players[7].choices.on[kChests] == Rule::Take, "written by hand");
+        Check(r.players[7].choices.on[kHalls] == Rule::Leave && r.players[7].choices.on[kFinds] == Rule::Take, "the halls and the finds too");
         Check(r.players[7].kept.size() == 1 && r.players[7].choices.on[kCorpses] == Rule::None, "a wrong word is kept aside");
         Check(r.players[8].choices.radius == 500 && r.players[9].choices.radius == 10 && r.players[10].choices.radius == 0 && r.players[11].choices.radius == 500, "a radius out of reach is brought back into it");
-        Check(Edit(p, "WR.") && EditAll(p, "WL. WC. WH. WI. WX.") == 0 && p.Empty(), "all of it back to the host's");
+        Check(Edit(p, "WR.") && EditAll(p, "WL. WC. WH. WI. WX. WD. WQ.") == 0 && p.Empty(), "all of it back to the host's");
         Check(Meters(75) == "7.5" && Meters(50) == "5" && Meters(200) == "20", "as text");
     }
     { // salvaging

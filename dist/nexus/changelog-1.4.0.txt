@@ -1,0 +1,7 @@
+New: mark items in your backpack. Point at one and press U (controller: LT + Y), and Auto Loot leaves that item from then on. Marked items show a small sign; press U again to undo. Works in open chests too.
+New: Quest Finds. Objects a quest asks for, collectibles and one-of-a-kind finds are now left for you, also in chests: taking a quest's object too early can cost you the quest. Switch it on if you want them picked up as before. Reported by AM1908.
+When a chest stays shut because of Quest Finds, a message tells you so as you stand at it.
+One-of-a-kind finds are never salvaged, whatever your salvage settings. Suggested by AM1908.
+New: World Chests has a third choice, Not in Halls, which leaves the chests in the Hollow Halls to you. Suggested by AM1908.
+The settings window now says what each choice does, Off, On or Not in Halls, and marks the one you picked.
+On a server, Quest Finds, Not in Halls and the protection from salvaging need 1.4.0 there.

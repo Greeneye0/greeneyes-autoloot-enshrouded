@@ -24,6 +24,19 @@ int main()
     CHECK(filters::Wanted(p, 5, 9) && p.Empty());
     CHECK(SetItem(p, 5, 9, true).empty());
 
+    // the key in the backpack (marks.cpp): whatever the list says of the item now, turned around, and back again
+    const auto flip = [](const Player& of, uint32_t item, int category) { return Do(of, SetItem(of, item, category, !filters::Wanted(of, item, category))); };
+    for (const char* list : {"", "O-", "C9-", "O- C9+", "I5-", "M I5+", "I5=50"}) {
+        Player q;
+        CHECK(filters::EditAll(q, list) == 0);
+        const bool taken = filters::Wanted(q, 5, 9), other = filters::Wanted(q, 6, 9);
+        Player once = flip(q, 5, 9), twice = flip(once, 5, 9);
+        CHECK(filters::Wanted(once, 5, 9) != taken && filters::Wanted(twice, 5, 9) == taken);
+        CHECK(filters::Wanted(once, 6, 9) == other && filters::Wanted(twice, 6, 9) == other);
+        const auto had = q.items.find(5), has = once.items.find(5);
+        CHECK((had == q.items.end() ? filters::kUnset : had->second.limit) == (has == once.items.end() ? filters::kUnset : has->second.limit));
+    }
+
     // a category left behind, one item of it still taken
     p = Do(p, SetCategory(p, 9, false));
     CHECK(!filters::Wanted(p, 5, 9) && filters::Wanted(p, 5, 7));

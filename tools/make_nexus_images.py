@@ -148,3 +148,64 @@ w = 620
 cut = cut.resize((w, round(cut.height * w / cut.width)), Image.LANCZOS)
 im.paste(cut, (2400 - w - 130, 215))
 finish(im, "00-new-in-1.3.0.jpg")
+
+# 09 the preview card of 1.4.0 --------------------------------------------------------------------
+RAW = OUT.replace("1.3.0", "1.4.0") + "raw/"
+OUT = OUT.replace("1.3.0", "1.4.0")
+im = ImageEnhance.Brightness(raw("backpack-mark").resize((2400, 1510)).filter(ImageFilter.GaussianBlur(38))).enhance(0.38).convert("RGBA")
+heading(im, "GREENEYE'S AUTOLOOT 1.4.0", "New: mark items right in your backpack, and quest finds are left for you")
+
+
+def piece(name, box, at, width, above=0):
+    """A part of a shot in a gold line, with so much of its own plain background above. Returns a function from a place in
+    the shot to the canvas."""
+    cut = raw(name).crop(box)
+    if above:
+        more = Image.new("RGB", (cut.width, cut.height + above))
+        more.paste(cut.crop((0, cut.height - above, cut.width, cut.height)), (0, 0))
+        more.paste(cut, (0, above))
+        cut = more
+    k = width / cut.width
+    cut = cut.resize((width, round(cut.height * k)), Image.LANCZOS)
+    im.paste(cut, at)
+    ring(im, (at[0] - 4, at[1] - 4, at[0] + cut.width + 4, at[1] + cut.height + 4))
+    return lambda x, y: (round(at[0] + (x - box[0]) * k), round(at[1] + (y - box[1]) * k))
+
+
+p = piece("backpack-mark", (264, 143, 1003, 392), (60, 210), 1380)
+for x, y in ((520, 279), (760, 279)):
+    ring(im, (*p(x - 5, y - 5), *p(x + 32, y + 32)))
+p = piece("backpack-mark", (1400, 1336, 2284, 1466), (60, 755), 1380)
+ring(im, (*p(1808, 1408), *p(2096, 1456)))
+callout(im, 60, 1010, "Point at it, press U", "auto loot leaves that item from now on; press U again to undo", size=50, width=1380)
+callout(im, 60, 1175, "On a controller: LT + Y", "or set your own key and button in autoloot.ini", size=50, width=1380)
+callout(im, 60, 1340, "Marked items carry a sign", "the same list as Items and Limits in the settings", size=50, width=1380)
+
+piece("settings-quest", (1049, 134, 1650, 418), (1520, 210), 820, above=14)
+piece("chest-message", (1653, 730, 2508, 848), (1520, 645), 820)
+callout(im, 1520, 785, "Quest finds are yours", "a message tells you why a chest stays shut", size=50, width=820)
+callout(im, 1520, 925, "Uniques are never salvaged", "whatever rarity and level you set", size=50, width=820)
+piece("settings-chests", (1049, 372, 1650, 560), (1520, 1070), 820)
+callout(im, 1520, 1346, "Hollow Halls chests", "World Chests can now leave them to you", size=50, width=820)
+finish(im, "00-new-in-1.4.0.jpg")
+
+# 02 again: the settings with the row of 1.4.0 ----------------------------------------------------
+im, p = stage("settings-quest", (48, 56, 1712, 1552), (2400, 1700), (740, 215), 1600)
+heading(im, "GREENEYE'S AUTOLOOT", "Walk past it, and it's in your bag")
+for y, target, title, text in ((350, (125, 318), "Set your radius", "a ring on the ground shows it"),
+                               (545, (125, 497), "Choose what it takes", "loot, corpses, chests, plants"),
+                               (740, (125, 676), "Smash barrels and crates", "never in or near a base"),
+                               (935, (125, 854), "Quest finds stay yours", "unless you switch this on"),
+                               (1200, (125, 1137), "Salvage gear as you loot", "up to the rarity and level you set"),
+                               (1475, (100, 1436), "Your own item list", "what to skip, how many to keep")):
+    callout(im, 40, y, title, text, target=p(*target), size=42, width=W)
+x, y = p(1072, 850)
+callout(im, x, y, "Every choice is explained", "the one you picked is marked", size=38, width=560, target=(x + 280, p(0, 765)[1]), anchor_side="top")
+finish(im, "02-settings.jpg")
+
+# 06 again: each choice on its own ------------------------------------------------------------------
+im = ImageEnhance.Brightness(raw("settings-chests").resize((2400, 1150)).filter(ImageFilter.GaussianBlur(38))).enhance(0.38).convert("RGBA")
+heading(im, "Barrels, chests, plants and old gear", "All four are off until you switch them on")
+for i, shot in enumerate(("settings-smash", "settings-chests", "settings-harvestables", "settings-salvage")):
+    piece(shot, (1056, 134, 1654, 1070), (41 + i * 586, 205), 560, above=16)
+finish(im, "06-chests-plants-salvage.jpg")

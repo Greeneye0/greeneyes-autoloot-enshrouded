@@ -13,6 +13,8 @@ Picks up the loot around you: loose drops, corpses and, if you want, wild plants
 - **Crops only when ripe**, read from their growing stage.
 - **Everyone has their own settings**, on servers too. No admin needed.
 - **Shift+L** opens the settings (controller: hold LB and press B). **Alt+L** turns it on or off.
+- **U** on an item in your backpack (controller: hold LT and press Y) tells it to leave that item from now on, or to take it again.
+- **Leaves quest objects and unique finds to you**, unless you say otherwise. Hollow Halls chests have their own switch.
 
 [Nexus Mods page](https://www.nexusmods.com/enshrouded/mods/564) · [Download](https://github.com/Greeneye0/greeneyes-autoloot-enshrouded/releases/latest) · [Full guide](dist/README.txt)
 
@@ -56,6 +58,7 @@ The mod runs in the [Greeneye Loader](https://github.com/Greeneye0/greeneye-load
 - `break_rule.h`, `breakables.h`: which objects may be smashed, and what they give.
 - `crop_rule.h`, `growth_data.h`: when a plant is ripe, and what it gives. `salvage.cpp`, `salvage_rule.h`: gear into runes.
 - `window.cpp`, `panel.cpp`, `picker.cpp`: the settings window and the item page, drawn with the game's own interface. `nativeflame.h`: the ring on the ground.
+- `marks.cpp`: the sign on items in the backpack, its key and the key's hint. `finds.h`: the chests and pickups with something found nowhere else.
 - `lang.cpp`: the words, in 15 languages. `kiln_items.cpp` and `kiln/Companion.cs`: the Kiln page.
 - `layout_table.cpp`, `layout_core.h`: where things are in the game. Almost all of it is found in the game's code at start instead of being a fixed number. What can't be found switches off only the part that needs it, and `autoloot.log` says so.
 

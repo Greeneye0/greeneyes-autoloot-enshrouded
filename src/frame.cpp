@@ -1,4 +1,5 @@
 #include "frame.h"
+#include <algorithm>
 #include <atomic>
 #include <cmath>
 #include <cstdio>
@@ -39,6 +40,14 @@ bool Draws()
     }
 }
 
+// The UI is at least 1920 x 1080 units, the other side as the window's shape makes it (3840 x 1080 at 32:9, 1920 x 1200 at 16:10).
+void InUnits(const RECT& client)
+{
+    const float each = (std::max)(1920.0f / client.right, 1080.0f / client.bottom);
+    g_mouse.unitsX = g_mouse.x * client.right * each;
+    g_mouse.unitsY = g_mouse.y * client.bottom * each;
+}
+
 void Read()
 {
     g_now = GetTickCount64();
@@ -53,19 +62,36 @@ void Read()
         g_mouse.have = true;
         g_mouse.x = static_cast<float>(cursor.x) / client.right;
         g_mouse.y = static_cast<float>(cursor.y) / client.bottom;
+        InUnits(client);
     }
     g_mouse.down = g_focused && Held(VK_LBUTTON);
 #ifdef AL_DEV
+    static POINT was{};
+    DWORD front = 0;
+    if (window) GetWindowThreadProcessId(window, &front);
+    if (front != GetCurrentProcessId()) g_mouse.have = false; // tools/inputtest.py: focused without being in front, the mouse is elsewhere
+    if (g_mouse.have && (abs(cursor.x - was.x) > 3 || abs(cursor.y - was.y) > 3)) g_testX = -1; // the player's own mouse comes first
+    if (g_mouse.have) was = cursor;
     if (g_testX >= 0) {
         const bool press = g_testPress > 0;
         if (press) --g_testPress;
-        g_mouse = {true, g_testX, g_testY, press};
+        g_mouse = MouseState{true, g_testX, g_testY};
+        g_mouse.down = press;
+        struct Largest { RECT client{}; } largest; // the game's window, in front or not
+        EnumWindows([](HWND w, LPARAM data) -> BOOL {
+            DWORD owner = 0;
+            RECT r{};
+            RECT& best = reinterpret_cast<Largest*>(data)->client;
+            if (GetWindowThreadProcessId(w, &owner); owner == GetCurrentProcessId() && GetClientRect(w, &r) && r.right * r.bottom > best.right * best.bottom) best = r;
+            return TRUE;
+        }, reinterpret_cast<LPARAM>(&largest));
+        if (largest.client.right > 0 && largest.client.bottom > 0) InUnits(largest.client);
     }
     if (g_sweep) { // a mouse that never rests, for tests without the focus; it presses nothing
         LARGE_INTEGER at, each;
         QueryPerformanceCounter(&at), QueryPerformanceFrequency(&each);
         const double t = static_cast<double>(at.QuadPart) / each.QuadPart;
-        g_mouse = {true, static_cast<float>(0.36 + 0.33 * sin(t * 2.3)), static_cast<float>(0.5 + 0.34 * sin(t * 3.7)), false};
+        g_mouse = {true, static_cast<float>(0.36 + 0.33 * sin(t * 2.3)), static_cast<float>(0.5 + 0.34 * sin(t * 3.7))};
     }
 #endif
 }

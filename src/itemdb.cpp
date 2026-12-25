@@ -2,9 +2,12 @@
 // lookup is hooked and every database it is asked for is remembered. Its items are a hash map: occupancy
 // bits, capacity, ids (u32), ItemInfo* (layout_table.cpp finds them).
 #include <windows.h>
+#include <algorithm>
 #include <atomic>
 #include <cstring>
+#include <iterator>
 #include "filters.h"
+#include "finds.h"
 #include "itemdb.h"
 #include "layout_table.h"
 #include "log.h"
@@ -146,6 +149,7 @@ bool SalvageFacts(const uint8_t* info, bool& can, int& level)
 
 bool Salvageable(uint32_t item)
 {
+    if (std::binary_search(std::begin(kUnique), std::end(kUnique), item)) return false; // gone for good, and there is no second one
     const uint8_t* info = A.salvaging ? Info(item) : nullptr;
     bool can = false;
     int level = 0;

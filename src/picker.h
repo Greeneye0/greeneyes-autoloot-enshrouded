@@ -41,6 +41,14 @@ RemoteState Remote(const std::vector<std::string>& wishes, Output& out, std::str
 const std::string& KindLines(); // "kind 32 17 18 ...": the items that count as another category than the game's
 const std::string& KnownLoot(); // "loot 17 18 ...": items known to come from loot, what is offered before a search
 
+// Marking items in the backpack (marks.cpp) changes the same list, while neither page is up.
+enum Mark { kNoMark, kLeftOut, kTaken };     // on the player's list, of what is left or of all that is taken
+void Background(bool wanted, Output& out);   // once a frame; wanted: such a screen is open
+bool Known();                                // the list is there
+Mark MarkOf(uint32_t item);
+bool Leaves(uint32_t item);                  // auto loot leaves it (its limit aside)
+void Flip(uint32_t item);
+
 std::string NameOf(uint32_t item); // as the game calls it, while the UI is built
 
 std::string Snapshot(); // dev: what the page shows, as JSON

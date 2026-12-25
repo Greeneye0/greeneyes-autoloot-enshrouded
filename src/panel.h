@@ -1,6 +1,7 @@
 #pragma once
 #include <vector>
 #include "input_binds.h"
+#include "left_rule.h"
 #include "picker.h"
 
 // The Auto Loot panel, built from the game's own UI pieces (see panel.cpp).
@@ -20,6 +21,8 @@ struct View {
     bool bosses = true, bases = true;
     bool chests = false, chestsKnown = false; // chestsKnown: the server can open them
     bool smash = false, smashKnown = false; // likewise breaking barrels, crates and furniture
+    bool halls = true, hallsKnown = false;  // the chests in the Hollow Halls too, if chests are on
+    bool finds = false, findsKnown = false; // quest and unique finds are taken
     bool salvageKnown = false, salvage = false; // the server can salvage; this player has it on
     int salvageRarity = 1, salvageLevel = 10;   // the most it may salvage (level 0: any)
 #ifdef AL_DEV
@@ -28,6 +31,7 @@ struct View {
     int topLevel = 0;       // the highest level gear comes in (0: not known)
     bool lists = false;     // the server knows item lists (1.2.0 on)
     const greeneye::input::Binding* quick = nullptr; // the key that switches auto loot while playing
+    const greeneye::input::Binding* mark = nullptr;  // the one that marks an item in the backpack
     const char* status = ""; // a line under the rows ("Asking the server...", a notice)
     bool havePlayer = false; // the ring around the player at the radius shown
     float player[3] = {};    // the player's feet, world meters (y up)
@@ -41,8 +45,9 @@ void SetTerrainWorld(void* (*get)());
 struct Changes {
     bool radius = false; // the slider moved (value in radiusValue)
     float radiusValue = 0;
-    int toggled = -1;    // 0 own switch, 1 loose loot, 2 corpses, 3 harvestables, 4 bosses, 5 bases, 6 salvaging, 7 chests, 8 smashing; the new value in toggledOn
+    int toggled = -1;    // 0 own switch, 1 loose loot, 2 corpses, 3 harvestables, 4 bosses, 5 bases, 6 salvaging, 7 chests, 8 smashing, 9 quest finds; the new value in toggledOn
     bool toggledOn = false;
+    int chests = -1;     // set: 0 none, 1 all but those in the Hollow Halls, 2 all
     int salvageRarity = -1, salvageLevel = -1; // set: the new value
     bool openItems = false; // "Items and Limits" was pressed
     bool close = false;
@@ -76,10 +81,11 @@ void DrawSalvaged(const SalvageRow* rows, int count);
 // In the same place: what auto loot has just left lying, and why. Fewer rows, the game shows the item pointed at below.
 inline constexpr int kLeftRows = 2;
 struct LeftRow {
-    uint32_t item = 0; // 0: the player's list is empty
+    uint32_t item = 0; // 0: the player's list is empty, or it is a chest
     const char* name = "";
     int64_t have = 0, limit = 0;
     float alpha = 1;
+    left::Find find = left::Find::None; // the chest that stays shut, for this
 };
 void DrawLeft(const LeftRow* rows, int count);
 

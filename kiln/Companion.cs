@@ -12,55 +12,61 @@ public sealed class LootingOptions
     [Comment("How far away loot is picked up for you. Default: 5 m.")]
     [PreviewImage("previews/radius.png")]
     [Range(1, 50, 0.5, Unit = "m")] public double Radius { get; set; } = 5;
-    [Comment("Pick up items lying on the ground, such as what defeated enemies drop.")]
+    [Comment("Off: Items on the ground stay there.\nOn: Picks up items lying on the ground, such as what defeated enemies drop.")]
     [PreviewImage("previews/loose-loot.png")]
     public bool LooseLoot { get; set; } = true;
-    [Comment("Search defeated enemies for you, special items included.")]
+    [Comment("Off: You search defeated enemies yourself.\nOn: Searches defeated enemies for you, special items included.")]
     [PreviewImage("previews/corpses.png")]
     public bool Corpses { get; set; } = true;
-    [Comment("Open the chests within your radius and take what your item list and limits allow. The rest stays inside. Trapped chests are opened too, which sets off the trap. One that needs a lockpick is opened if you carry one, which uses it up. Other locked chests and your own storage stay shut.")]
+    [Comment("Off: Chests stay shut. You open them yourself.\nOn: Opens the chests within your radius. For those in the Hollow Halls, see Hollow Halls Chests.\nTakes only what your item list and limits allow. Trapped chests are opened too, which sets off the trap. One that needs a lockpick is opened if you carry one, which uses it up. Other locked chests and your own storage stay shut.")]
     [PreviewImage("previews/chests.png")]
     public bool WorldChests { get; set; } = false;
-    [Comment("Smash barrels, crates, jars and furniture within your radius and pick up what falls out, if your item list and limits allow it. Nothing in or near a base is touched, not even an abandoned one. Whatever a chest or something else you can use stands on stays whole.")]
+    [Comment("Off: Leaves the chests in the Hollow Halls to you.\nOn: Opens the chests in the Hollow Halls too.\nNeeds World Chests. Chests that cost Ectoplasm are never opened for you.")]
+    [PreviewImage("previews/halls.png")]
+    public bool HollowHallsChests { get; set; } = true;
+    [Comment("Off: Nothing is smashed.\nOn: Smashes barrels, crates, jars and furniture within your radius and picks up what falls out, if your item list and limits allow it.\nNothing in or near a base is touched, not even an abandoned one. Whatever a chest or something else you can use stands on stays whole.")]
     [PreviewImage("previews/smash.png")]
     public bool SmashObjects { get; set; } = false;
-    [Comment("Gather plants and crops you walk past. Crops are only taken when fully grown. Wasp nests are broken open for their honey and wax.")]
+    [Comment("Off: Plants and crops stay where they are.\nOn: Picks wild plants, and your crops once they are fully grown.\nYoung ones stay in the ground, and so does everything that needs a tool. Wasp nests are broken open for their honey and wax.")]
     [PreviewImage("previews/harvestables.png")]
     public bool Harvestables { get; set; } = false;
-    [Comment("Turn this off to open boss and elite loot by hand.")]
+    [Comment("Off: Quest objects, collectibles and one-of-a-kind finds are left for you, also in chests.\nOn: Harvestables and World Chests take them too.\nSome quests are only offered while you have not found their object yet, so taking it early can cost you the quest.")]
+    [PreviewImage("previews/finds.png")]
+    public bool QuestFinds { get; set; } = false;
+    [Comment("Off: Leaves the loot of bosses and elites to you.\nOn: Takes the loot of bosses and elites too.")]
     [PreviewImage("previews/bosses.png")]
     public bool BossesAndElites { get; set; } = true;
-    [Comment("Turn this off to leave everything inside building zones alone, such as your farm.")]
+    [Comment("Off: Leaves everything inside bases alone, such as your farm.\nOn: Works inside bases too.")]
     [PreviewImage("previews/bases.png")]
     public bool InsideBases { get; set; } = true;
-    [Comment("Leave gear below this item level where it is. If your salvage settings would turn it into runes, it is picked up and salvaged instead. 0 means any level.")]
+    [Comment("Leaves gear below this item level where it is. If your salvage settings would turn it into runes, it is picked up and salvaged instead.\n0: Picks up gear of any level.")]
     [PreviewImage("previews/gear-level.png")]
     [Range(0, 60, 1, SoftMax = true)] public int LowestGearLevel { get; set; } = 0;
 }
 
 public sealed class LimitsOptions
 {
-    [Comment("Leave an item once you have this many, in your backpack and all bases together. Default: 1000 of each item. 0, all the way left, means no limit. For more than 5000, type the number. Not for runes and other currency. Single items: under Items and Limits below.")]
+    [Comment("Leaves an item once you have this many, in your backpack and all bases together. Default: 1000 of each item.\n0, all the way left: No limit.\nFor more than 5000, type the number. Not for runes and other currency. Single items: under Items and Limits below.")]
     [PreviewImage("previews/limits.png")]
     [Range(0, 5000, 50, SoftMax = true)] public int YourLimit { get; set; } = 1000;
 }
 
 public sealed class SalvageOptions
 {
-    [Comment("Turn gear into runes right after auto loot picks it up, and show what was salvaged. Gear you have, wear, store or craft is never touched. Salvaged gear is gone for good.")]
+    [Comment("Off: Keeps the gear it picks up.\nOn: Turns gear into runes right after auto loot picks it up, and shows what was salvaged.\nGear you have, wear, store or craft is never touched, and one-of-a-kind finds are never salvaged. Salvaged gear is gone for good.")]
     [PreviewImage("previews/salvage.png")]
     public bool SalvageGear { get; set; } = false;
     [Comment("Gear rarer than this is kept.")]
     [PreviewImage("previews/rarity.png")]
     public SalvageRarityMode HighestRarity { get; set; } = SalvageRarityMode.Uncommon;
-    [Comment("Gear above this item level is kept. 0 means any level.")]
+    [Comment("Gear above this item level is kept.\n0: Gear of every level may be salvaged.")]
     [PreviewImage("previews/level.png")]
     [Range(0, 60, 1, SoftMax = true)] public int HighestItemLevel { get; set; } = 10;
 }
 
 public sealed class Preferences
 {
-[Comment("Picks up nearby loot for you. The quick key switches it too. Disable both launcher entries to skip loading next time.")]
+[Comment("Off: Nothing is picked up for you.\nOn: Picks up nearby loot for you, as set below.\nThe quick key switches it too. Disable both launcher entries to skip loading next time.")]
     [PreviewImage("previews/auto-loot.png")]
     public bool Enabled { get; set; } = true;
     public LootingOptions Looting { get; set; } = new();
@@ -88,11 +94,14 @@ new(s=>s.Enabled?1:0,(s,v)=>s.Enabled=v!=0,0,1),
         new(s=>s.Salvage.HighestItemLevel,(s,v)=>s.Salvage.HighestItemLevel=v,0,255),
         new(s=>s.Looting.WorldChests?1:0,(s,v)=>s.Looting.WorldChests=v!=0,0,1),
         new(s=>s.Looting.LowestGearLevel,(s,v)=>s.Looting.LowestGearLevel=v,0,255),
-        new(s=>s.Looting.SmashObjects?1:0,(s,v)=>s.Looting.SmashObjects=v!=0,0,1)
+        new(s=>s.Looting.SmashObjects?1:0,(s,v)=>s.Looting.SmashObjects=v!=0,0,1),
+        new(s=>s.Looting.HollowHallsChests?1:0,(s,v)=>s.Looting.HollowHallsChests=v!=0,0,1),
+        new(s=>s.Looting.QuestFinds?1:0,(s,v)=>s.Looting.QuestFinds=v!=0,0,1)
     };
     internal static readonly (string id,string label)[] Actions = {
 ("Open","Open the settings window"),
-        ("Quick","Auto loot on or off")
+        ("Quick","Auto loot on or off"),
+        ("Mark","Leave or take the item pointed at in the backpack")
     };
     readonly List<KeyBinding> keys = new();
     readonly List<int> defaults = new();

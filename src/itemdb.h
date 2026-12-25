@@ -15,7 +15,7 @@ int Category(uint32_t item);             // keen::ItemCategory, -1 unknown
 int Kind(uint32_t item);                 // filters::KindOf, -1 unknown
 bool DebugName(uint32_t item, char* out, size_t size); // the game's internal name (English)
 void All(std::vector<uint32_t>& out);    // every item id
-bool Salvageable(uint32_t item);         // the game's menus offer Salvage for it
+bool Salvageable(uint32_t item);         // the game's menus offer Salvage for it, and it is not one of a kind (finds.h)
 bool Levelled(uint32_t item);            // comes in levels, as gear does
 int TopGearLevel();                      // the highest level salvageable gear comes in (0: not known yet)
 #ifdef AL_DEV

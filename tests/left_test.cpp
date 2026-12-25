@@ -51,6 +51,8 @@ int main()
         Check(told.Due(1, more, 2000), "another limit");
         Check(told.Due(1, empty, 2000) && !told.Due(1, empty, 3000), "the empty list");
         Check(told.Due(1, scraps, 1000 + kAgainMs), "again later");
+        const Left chest{0, 0, 0, 77, Find::Unique}, other{0, 0, 0, 78, Find::Quest};
+        Check(told.Due(1, chest, 2000) && !told.Due(1, chest, 3000) && told.Due(1, other, 3000) && told.Due(2, chest, 3000), "each chest once, to each player");
         for (uint32_t i = 1; i < 5000; ++i) told.Due(3, {i, 1, 1}, 5000 + kAgainMs);
         Check(!told.Due(3, {4999, 1, 1}, 5000 + kAgainMs), "many items");
     }
@@ -60,6 +62,13 @@ int main()
         Check(Read(Line(two, 2), back) && back.size() == 2 && back[0].item == kScraps && back[0].have == 1283 && back[0].limit == 1000 && !back[1].item, "there and back");
         back.clear();
         Check(Read("[Auto Loot] left x:1:2 5 7:8 9:1:2 10:-1:2 ", back) && back.size() == 1 && back[0].item == 9, "what cannot be read is left out");
+        const Left mixed[] = {{0, 0, 0, 4294963201u, Find::Quest}, {kScraps, 1283, 1000}, {0, 0, 0, 77, Find::Unique}};
+        back.clear();
+        Check(Line(mixed, 3) == "[Auto Loot] left chest:4294963201:2 132545371:1283:1000 chest:77:1", "a chest's line, which 1.3.0 skips");
+        Check(Read(Line(mixed, 3), back) && back.size() == 3 && back[0].chest == 4294963201u && back[0].find == Find::Quest && !back[0].item &&
+                  back[1].item == kScraps && !back[1].chest && back[1].find == Find::None && back[2].chest == 77 && back[2].find == Find::Unique, "chests there and back");
+        back.clear();
+        Check(Read("[Auto Loot] left chest:0:1 chest:5:0 chest:5:3 chest:x:1 chest:5 chest", back) && back.empty(), "chests that cannot be read");
         Check(!Read("[Auto Loot] salvaged 1:2:3", back) && !Read("[Auto Loot] left", back) && !Read("", back), "other lines");
     }
     std::printf("%d checks, %d failed\n", g_run, g_failed);

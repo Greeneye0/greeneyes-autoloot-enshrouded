@@ -28,8 +28,9 @@ SECTIONS = [
 "[b]Loose loot and corpses[/b] within your radius, from 1 to 50 meters. Corpses are searched the way pressing E does it, so special items come along.",
 "[b]Plants and crops, if you want.[/b] Wild plants, and your own crops once they are fully grown. Young ones stay in the ground.",
 "[b]World chests, if you want.[/b] It takes what your list allows and leaves the rest inside.",
+"[b]Quest finds stay yours.[/b] Quest objects, collectibles and one-of-a-kind finds are left for you, unless you say otherwise.",
 "[b]Barrels, crates and furniture, if you want.[/b] It smashes them and picks up what falls out. Never in or right next to a base.",
-"[b]Your own item list.[/b] Skip what you don't need, or pick up only what you list. One item at a time or a whole category, such as armor, weapons, bait or food.",
+"[b]Your own item list.[/b] Skip what you don't need, or pick up only what you list. Mark an item right in your backpack with U. One item at a time or a whole category, such as armor, weapons, bait or food.",
 "[b]Limits.[/b] It stops at 1000 of an item, counting your backpack and the storage in [b]all[/b] your bases. Set another number for everything or for one item. Runes and other currency have no limit.",
 "[b]Salvage as you loot.[/b] Old gear turns into runes, up to a rarity and level you pick. A message shows each piece.",
 "[b]Everyone has their own settings.[/b] On a server, each player sets it up the way they like. Nobody has to be an admin.",
@@ -78,6 +79,7 @@ Coming from the normal install? Leave the [i]greeneye[/i] folder where it is, so
 "[b]Radius[/b]: 1 to 50 m. While you change it, the window clears away and a ring on the ground shows how far it reaches. Loose loot needs a clear line of sight. Corpses, plants and chests do not, so a large radius reaches into rooms you haven't been in.",
 "[b]Loose Loot[/b], [b]Corpses[/b], [b]Bosses and Elites[/b]: on at first.",
 "[b]World Chests[/b], [b]Smash Objects[/b] and [b]Harvestables[/b]: off at first.",
+"[b]Quest Finds[/b]: off at first. Quest objects, collectibles and one-of-a-kind finds are left for you, also in chests. Some quests are only offered while you haven't found their object yet, so taking it early can cost you the quest.",
 "[b]Inside Bases[/b]: turn it off to leave everything inside building zones alone.",
 "[b]Salvage Gear[/b], [b]Highest Rarity[/b], [b]Highest Level[/b]: see Salvaging.",
 "[b]Items and Limits[/b]: your list, see below.") + "\n" + pic('1798104674-54220713')),
@@ -87,12 +89,16 @@ Coming from the normal install? Leave the [i]greeneye[/i] folder where it is, so
 "[b]Simple[/b]: type a name and click Add. Below your list you see what is at its limit, with a button to lift it.",
 "[b]Advanced[/b]: every item by category, how many you have, and a limit for each. Simple and Advanced are two views of the same rules.",
 "[b]Lowest gear level[/b]: lower armor, shields, rings and weapons are left, unless your salvage settings turn them into runes.",
+"[b]Straight from your backpack[/b]: point at an item and press U (controller: hold LT and press Y). Auto Loot leaves it from then on, and a small sign marks it. Press U again to undo. It is the same list.",
 "[b]A message tells you[/b] when loot stays because of a limit. Press E and you get it anyway.") + "\n" + '[center][img]%s[/img]\n\n[img]%s[/img][/center]' % (IMG % '1798104681-1524688792', IMG % '1798104688-841453730')),
 
 ('Chests', """World Chests opens the chests within your radius and takes what your list, your gear level and your limits allow. If nothing in a chest is for you, it stays as it is.
 """ + items(
 "[b]Trapped chests are opened too[/b], and that sets off the trap, also when you are still some steps away.",
 "[b]A chest that needs a lockpick[/b] is opened if you carry the right one, and that uses it up, just as by hand.",
+"[b]Hollow Halls:[/b] choose Not in Halls, and the chests in there are left for you.",
+"[b]Quest objects and one-of-a-kind finds:[/b] a chest that holds one stays shut, unless Quest Finds is on. A message tells you so when you stand at it.",
+"[b]On a server[/b] both of these need version 1.4.0 there, and so does keeping one-of-a-kind finds out of Salvage.",
 "[b]Never opened:[/b] your own storage, chests that need a key, and the sarcophagi in the Hollow Halls that ask for ectoplasm.")),
 
 ('Smashing', """Smash Objects breaks barrels, crates, jars, sacks, vases and furniture within your radius and picks up what falls out: some of what they are made of, and in many of them a little loot. Your list and your limits count here too, so a plain table stays whole when you don't want its wood.
@@ -104,7 +110,7 @@ Coming from the normal install? Leave the [i]greeneye[/i] folder where it is, so
 
 ('Salvaging', """Off at first. Gear that Auto Loot has just picked up becomes runes, the way the game's own Salvage does it, if it isn't above your highest rarity [b]and[/b] your highest level. It starts at Uncommon and level 10.
 
-What you already have, wear, craft, store or take out of a chest yourself is never touched. Salvaged gear is gone for good."""),
+What you already have, wear, craft, store or take out of a chest yourself is never touched. One-of-a-kind finds are never salvaged either, whatever their rarity and level. Salvaged gear is gone for good."""),
 
 ('Languages', """The window follows the language set in the game: English, French, Italian, German, Spanish, Japanese, Korean, Polish, Portuguese (Brazil), Russian, Simplified Chinese, Traditional Chinese, Turkish, Ukrainian and Thai. The translations were made with AI. If a word reads oddly in your language, please post a better one in the comments."""),
 
@@ -125,6 +131,7 @@ Something stays on the ground? Look at Items and Limits first: it may be at its 
 ('Credits', items(
 "[b]Lomack[/b], for helping test. Thank you!",
 "[b]FWSWBN[/b] and [b]hynotes[/b], for the idea to smash barrels and furniture.",
+"[b]AM1908[/b], for the quest that auto looting could break, and the ideas for chests.",
 "[b]cw[/b], for the plant list of [url=https://www.nexusmods.com/enshrouded/mods/170]Auto Loot Plus[/url] (MIT License), which tells wild plants from planted ones.")),
 ]
 

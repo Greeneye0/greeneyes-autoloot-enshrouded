@@ -862,6 +862,48 @@ RemoteState Remote(const std::vector<std::string>& wishes, Output& out, std::str
     return kThere;
 }
 
+void Background(bool wanted, Output& out)
+{
+    static ULONGLONG askAt = 0;
+    static int asked = 0;
+    static bool was = false;
+    if (g_open) { // the page asks, reads and sends itself
+        was = false;
+        return;
+    }
+    const ULONGLONG now = frame::Now();
+    ReadInbox();
+    if (wanted && !was) askAt = now, asked = 0; // just opened: is the list still the same?
+    was = wanted;
+    if (wanted && askAt && now >= askAt) {
+        if (asked && g_known) askAt = 0;
+        else {
+            out.lines.push_back("/loot list");
+            askAt = ++asked < 3 ? now + kAnswerWaitMs : 0;
+        }
+    }
+    if (SendQueue(now, out)) askAt = now + 1000, asked = 0; // what the server made of it
+}
+
+bool Known() { return g_known; }
+
+bool Leaves(uint32_t item) { return g_known && item && !filters::Wanted(g_rules, item, itemdb::Kind(item)); }
+
+Mark MarkOf(uint32_t item)
+{
+    if (!g_known || !item) return kNoMark;
+    return picker_model::ListIsSkipped(g_rules) ? Leaves(item) ? kLeftOut : kNoMark : Leaves(item) ? kNoMark : kTaken;
+}
+
+void Flip(uint32_t item)
+{
+    if (!g_known || !item) return;
+    const int kind = itemdb::Kind(item);
+    const bool take = !filters::Wanted(g_rules, item, kind);
+    Change(picker_model::SetItem(g_rules, item, kind, take));
+    Log("marks: auto loot %s item %u from now on", take ? "takes" : "leaves", item);
+}
+
 const std::string& KindLines()
 {
     static std::string lines;
