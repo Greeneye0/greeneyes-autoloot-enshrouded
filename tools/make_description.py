@@ -34,7 +34,7 @@ SECTIONS = [
 "[b]Limits.[/b] It stops at 1000 of an item, counting your backpack and the storage in [b]all[/b] your bases. Set another number for everything or for one item. Runes and other currency have no limit.",
 "[b]Salvage as you loot.[/b] Old gear turns into runes, up to a rarity and level you pick. A message shows each piece.",
 "[b]Everyone has their own settings.[/b] On a server, each player sets it up the way they like. Nobody has to be an admin.",
-"[b]Looks like the game.[/b] The settings window is built from the game's own pieces, in all 15 languages, with mouse or controller.") + "\n" + pic('1798118608-899702260')),
+"[b]Looks like the game.[/b] The settings window is built from the game's own pieces, in all 15 languages, with mouse or controller.") + "\n" + pic('1798165621-1252679860')),
 
 ('Installation', """Download the ZIP: there is only one. Whatever runs the world does the looting, so that is where the mod has to be.
 """ + items(
@@ -99,7 +99,7 @@ Coming from the normal install? Leave the [i]greeneye[/i] folder where it is, so
 "[b]Hollow Halls:[/b] choose Not in Halls, and the chests in there are left for you.",
 "[b]Quest objects and one-of-a-kind finds:[/b] a chest that holds one stays shut, unless Quest Finds is on. A message tells you so when you stand at it.",
 "[b]On a server[/b] both of these need version 1.4.0 there, and so does keeping one-of-a-kind finds out of Salvage.",
-"[b]Never opened:[/b] your own storage, chests that need a key, and the sarcophagi in the Hollow Halls that ask for ectoplasm.")),
+"[b]Never opened:[/b] your own storage, chests that need a key, and the sarcophagi in the Hollow Halls that ask for ectoplasm.") + "\n" + pic('1798165613-1002930614')),
 
 ('Smashing', """Smash Objects breaks barrels, crates, jars, sacks, vases and furniture within your radius and picks up what falls out: some of what they are made of, and in many of them a little loot. Your list and your limits count here too, so a plain table stays whole when you don't want its wood.
 """ + items(
