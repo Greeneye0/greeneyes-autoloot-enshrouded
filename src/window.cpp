@@ -11,6 +11,7 @@
 // Quick Deposit (UiDispatch, ChatAppend) and Find (doPlayStateUi) may have hooked these already,
 // so each is found by its first bytes or, when patched, by the bytes after the patch.
 #include "input_binds.h"
+#include "window_chain.h"
 #include "frame.h"
 #include "kiln_controls.h"
 #include "kiln_items.h"
@@ -434,11 +435,12 @@ void SafeUpdatePause(int screen)
 uint8_t* g_lockedWindow = nullptr;
 float g_savedMouseScale = 1.0f;
 HWND g_inputWindow = nullptr;
-WNDPROC g_previousWindowProc = nullptr;
+LRESULT CALLBACK PanelWindowProc(HWND hwnd, UINT message, WPARAM wp, LPARAM lp);
+greeneye::WindowChain g_windowChain{&PanelWindowProc}; // (kept while another mod's procedure is in front of ours)
 std::atomic<bool> g_capturePanelButtons{false};
 std::atomic<bool> g_captureEscape{false}, g_panelEscapePressed{false};
 
-LRESULT CALLBACK PanelWindowProc(HWND hwnd, UINT message, WPARAM wp, LPARAM lp)
+LRESULT CALLBACK PanelMessages(HWND hwnd, UINT message, WPARAM wp, LPARAM lp)
 {
     // Keyboard gameplay arrives through RAWINPUT as well as ordinary key messages.
     // Consume Escape only while this panel owns input; never retain capture after close.
@@ -451,7 +453,7 @@ LRESULT CALLBACK PanelWindowProc(HWND hwnd, UINT message, WPARAM wp, LPARAM lp)
                 if (down && g_capturePanelButtons.load()) g_panelEscapePressed=true;
                 if(!down && !g_capturePanelButtons.load()) {
                     g_captureEscape=false;
-                    return CallWindowProcW(g_previousWindowProc,hwnd,message,wp,lp);
+                    return CallWindowProcW(g_windowChain.Next(), hwnd,message,wp,lp);
                 }
                 g_captureEscape=down;
                 return DefWindowProcW(hwnd,message,wp,lp); // required raw-input cleanup
@@ -462,7 +464,7 @@ LRESULT CALLBACK PanelWindowProc(HWND hwnd, UINT message, WPARAM wp, LPARAM lp)
             if(down && g_capturePanelButtons.load())g_panelEscapePressed=true;
             if(!down && !g_capturePanelButtons.load()) {
                 g_captureEscape=false;
-                return CallWindowProcW(g_previousWindowProc,hwnd,message,wp,lp);
+                return CallWindowProcW(g_windowChain.Next(), hwnd,message,wp,lp);
             }
             g_captureEscape=down;
             return 0;
@@ -508,14 +510,18 @@ LRESULT CALLBACK PanelWindowProc(HWND hwnd, UINT message, WPARAM wp, LPARAM lp)
             return 0;
         }
     }
-    return CallWindowProcW(g_previousWindowProc, hwnd, message, wp, lp);
+    return CallWindowProcW(g_windowChain.Next(), hwnd, message, wp, lp);
+}
+
+LRESULT CALLBACK PanelWindowProc(HWND hwnd, UINT message, WPARAM wp, LPARAM lp)
+{
+    return g_windowChain.Handle(hwnd, message, wp, lp, &PanelMessages);
 }
 
 void RestoreInputFilter()
 {
-    if (g_inputWindow && reinterpret_cast<WNDPROC>(GetWindowLongPtrW(g_inputWindow,GWLP_WNDPROC))==&PanelWindowProc)
-        SetWindowLongPtrW(g_inputWindow,GWLP_WNDPROC,reinterpret_cast<LONG_PTR>(g_previousWindowProc));
-    g_inputWindow=nullptr;
+    g_windowChain.Leave(); // (behind another mod's it stays, and Tick tries again)
+    g_inputWindow = g_windowChain.Window();
 }
 
 
@@ -558,16 +564,9 @@ void LockCamera(bool lock)
             Log("window: camera lock unavailable (unexpected mouse scale %g)", scale);
             return;
         }
-        g_inputWindow = hwnd;
-        auto previous=reinterpret_cast<WNDPROC>(GetWindowLongPtrW(hwnd, GWLP_WNDPROC));
-        if(previous!=&PanelWindowProc)g_previousWindowProc=previous;
-        SetLastError(0);
-        if (!SetWindowLongPtrW(hwnd, GWLP_WNDPROC, reinterpret_cast<LONG_PTR>(&PanelWindowProc)) && GetLastError()) {
-            Log("window: mouse button filter installation failed (%lu)", GetLastError());
-            g_inputWindow = nullptr;
-        } else {
-            g_capturePanelButtons = true;
-        }
+        if (g_windowChain.Join(hwnd)) g_capturePanelButtons = true;
+        else Log("window: mouse button filter installation failed (%lu)", GetLastError());
+        g_inputWindow = g_windowChain.Window();
         g_savedMouseScale = scale;
         scale = 0.0f;
         g_lockedWindow = object;
