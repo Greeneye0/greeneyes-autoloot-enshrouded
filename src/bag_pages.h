@@ -1,7 +1,8 @@
 #pragma once
 // The pages a player carries things in. Their InventorySetup links up to 16 entities; the backpack they wear is one of
 // them and links its own rows in a setup of its own, so those rows are only found by following it (a player with six
-// rows links just some of them directly). No game code in here; tests/pages_test.cpp covers it.
+// rows links just some of them directly). The backpack is a row itself: "virtual" for the player, an ordinary one in its
+// own setup, which is what counts. No game code in here; tests/pages_test.cpp covers it.
 #include <cstdint>
 #include <cstring>
 
@@ -31,7 +32,10 @@ void Collect(const uint8_t* setup, size_t links, size_t categories, SetupOf&& se
             uint32_t entity;
             memcpy(&entity, at + links + i * 4, 4);
             bool known = !entity;
-            for (int k = 0; k < out.count && !known; ++k) known = out.at[k].entity == entity;
+            for (int k = 0; k < out.count && !known; ++k) {
+                known = out.at[k].entity == entity;
+                if (known && k == from) out.at[k].category = at[categories + i];
+            }
             if (known) continue;
             out.at[out.count++] = {entity, at[categories + i]};
         }

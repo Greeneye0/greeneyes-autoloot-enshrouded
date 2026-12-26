@@ -1,7 +1,8 @@
 #pragma once
-// Which gear may be salvaged: only what auto loot itself has just picked up. Salvaged gear is gone for good, so
-// everything a player already had, wears, stored or got in any other way is known here and never touched. No game code
-// in here; tests/salvage_test.cpp covers all of it.
+// Which gear may be salvaged: what auto loot itself has just picked up. Salvaged gear is gone for good, so everything a
+// player already had, wears, stored or got in any other way is known here and not touched - unless they chose "Backpack
+// Too" (filters::Salvage::backpack): then what lies in their backpack goes as well, never what they wear, have in the
+// action bar or marked. No game code in here; tests/salvage_test.cpp covers all of it.
 #include <algorithm>
 #include <cstdint>
 #include <functional>
@@ -10,6 +11,7 @@
 #include <unordered_map>
 #include <vector>
 #include "filters.h"
+#include "keep_marks.h"
 
 namespace salvage {
 
@@ -20,6 +22,8 @@ struct Gear {
     bool worn = false;
     uint64_t slot = 0; // keen::InventorySlotId
     bool newRow = false; // it lies in a row that wasn't there at the last look
+    bool stowed = false; // armor, a shield, a ring or a weapon in the backpack's own rows, for certain: not worn, not in the action bar
+    keep_marks::Keep kept = keep_marks::Keep::No; // marked in Quick Deposit
 };
 
 // Whether the player's gear can be salvaged at this moment.
@@ -37,6 +41,10 @@ public:
     static constexpr uint64_t kForgetMs = 30 * 60000;
     static constexpr int kTries = 6;
     static constexpr uint64_t kAgainMs[kTries] = {1000, 1000, 3000, 10000, 30000, 1000}; // after each try (the game may be busy with the player)
+    static constexpr uint64_t kRestMs = 3000;     // "Backpack Too": a piece lies there this long, without a break, before it goes
+    static constexpr uint64_t kGapMs = 1500;      // not seen for longer than this is a break
+    static constexpr uint64_t kThinkMs = 10000;   // and the choice does nothing for this long: it may be passed over on the way to another
+    static constexpr uint64_t kLaterMs = 10 * 60000; // and one the game would not salvage is tried again after this
     static constexpr uint64_t kDoneMs = 2000;     // gone this soon after a try: it was salvaged. Later: the player moved it
 
     // Auto loot is taking this for the player: a piece from a corpse (its entity), or a loose item (entity 0: the piece
@@ -57,7 +65,7 @@ public:
     // A piece in a chest: somebody put it there.
     void Stored(uint32_t entity, uint64_t now)
     {
-        if (entity) known_[entity].last = now;
+        if (entity) known_[entity].last = now, known_[entity].stowed = 0;
         freshPieces_.erase(entity);
     }
 
@@ -71,23 +79,34 @@ public:
         const bool settled = p.looked && now - p.looked <= kAwayMs;
         p.looked = now ? now : 1;
         const bool on = turn != Turn::Never && rules.on && settled;
+        if (!on || !rules.backpack) p.chosen = 0;
+        else if (!p.chosen) p.chosen = now ? now : 1;
+        const bool all = p.chosen && now - p.chosen >= kThinkMs;
         const auto spared = [&](const Gear& g) -> const char* { // null: it may go
-            return g.worn ? "it is worn" : !filters::Salvages(rules, g.rarity, g.level) ? "above the rarity or level set"
+            return g.worn ? "it is worn" : g.kept == keep_marks::Keep::Yes ? "it is marked in Quick Deposit" : !filters::Salvages(rules, g.rarity, g.level) ? "above the rarity or level set"
                  : !salvageable(g.item) ? "the game can't salvage it, it is one of a kind, or it is left on purpose" : nullptr;
         };
+        // lying in the backpack is no reason to go for one that could be meant by a mark; freshly looted, it is
+        const auto stows = [&](const Gear& g) { return g.stowed && g.kept == keep_marks::Keep::No; };
         stays_.clear();
         for (const Gear& g : bags) {
             if (!g.entity) continue;
             auto have = known_.find(g.entity);
             if (have != known_.end()) {
-                have->second.last = now;
+                Seen& seen = have->second;
+                if (!stows(g)) seen.stowed = 0;
+                else if (!seen.stowed || now - seen.last > kGapMs) seen.stowed = now;
+                seen.last = now;
+                if (all && seen.stowed && now - seen.stowed >= kRestMs && now >= seen.notBefore && !spared(g) &&
+                    std::none_of(p.waiting.begin(), p.waiting.end(), [&](const Waiting& w) { return w.entity == g.entity; }))
+                    p.waiting.push_back({g.entity, g.item, true});
                 continue;
             }
-            known_[g.entity] = {now, now};
+            known_[g.entity] = {now, now, stows(g) ? now : 0};
             if (!on) continue;
-            const char* why = IsFresh(account, g, turn, now) ? spared(g) : "not taken by auto loot";
+            const char* why = IsFresh(account, g, turn, now) ? spared(g) : all && stows(g) && !spared(g) ? kLater : "not taken by auto loot";
             if (!why) p.waiting.push_back({g.entity, g.item});
-            else if (!g.newRow) stays_.push_back({g, why});
+            else if (!g.newRow && why != kLater) stays_.push_back({g, why});
         }
         if (!on) p.waiting.clear();
         done_.clear();
@@ -98,12 +117,12 @@ public:
             const Gear* g = nullptr;
             for (const Gear& each : bags)
                 if (each.entity == w.entity && each.item == w.item) g = &each;
-            const char* saved = g ? spared(*g) : nullptr;
+            const char* saved = !g ? nullptr : w.stowed && !all ? "only looted gear is salvaged now" : w.stowed && !stows(*g) ? "it is worn, in the action bar or marked in Quick Deposit" : spared(*g);
             const bool over = g && !saved && w.tries >= kTries && now >= w.at;
             if (!g || saved || over) {
                 if (saved) stays_.push_back({*g, saved});
                 if (!g && w.tries && now - w.asked <= kDoneMs) done_.push_back(w.entity);
-                if (over) gaveUp_ = w.entity;
+                if (over) gaveUp_ = w.entity, known_[w.entity].notBefore = now + kLaterMs;
                 p.waiting.erase(p.waiting.begin() + static_cast<ptrdiff_t>(i));
                 continue;
             }
@@ -136,8 +155,11 @@ public:
     }
 
 private:
+    static constexpr const char* kLater = "its turn comes"; // "Backpack Too" takes it in a moment
     struct Seen {
         uint64_t first = 0, last = 0;
+        uint64_t stowed = 0;    // in a backpack's rows since then (0: not there)
+        uint64_t notBefore = 0; // not asked for again until then
     };
     struct Fresh {
         uint64_t account = 0, until = 0;
@@ -148,11 +170,13 @@ private:
     };
     struct Waiting {
         uint32_t entity = 0, item = 0;
+        bool stowed = false; // for lying in the backpack, not for being looted
         int tries = 0;
         uint64_t asked = 0, at = 0; // the last try, the next one
     };
     struct Player {
         uint64_t looked = 0;
+        uint64_t chosen = 0; // "Backpack Too" holds since then
         std::vector<Waiting> waiting;
     };
     struct Key {

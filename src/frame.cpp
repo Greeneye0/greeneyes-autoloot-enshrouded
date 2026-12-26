@@ -118,6 +118,7 @@ void Next()
 }
 
 bool First() { return g_first; }
+bool Last() { return g_drew; }
 ULONGLONG Now() { return g_now; }
 bool Focused() { return g_focused; }
 bool Held(int vk)

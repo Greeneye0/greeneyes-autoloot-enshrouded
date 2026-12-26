@@ -1,5 +1,7 @@
 // Which gear auto loot may salvage (src/salvage_rule.h). No game needed: tests\run.bat.
 #include <cstdio>
+#include <utility>
+#include <vector>
 #include "../src/salvage_rule.h"
 
 using filters::Salvage;
@@ -261,6 +263,128 @@ int main()
         salvage::Done many[8];
         for (auto& m : many) m = {4294967295u, 4, 255};
         Check(salvage::DoneLine(many, 8).size() <= 160, "a full line is short enough for every mod's hidden lines");
+    }
+    { // "Backpack Too"
+        Salvage all = rules;
+        all.backpack = true;
+        const auto gear = [](uint32_t entity, bool stowed, bool worn = false, int rarity = 0, int level = 5, uint32_t item = 500) { return Gear{entity, item, rarity, level, worn, 100 + entity, false, stowed}; };
+        const auto first = [&](Tracker& w, const std::vector<Gear>& bags, uint64_t from, int looks, Turn turn = Turn::Now, const Salvage* with = nullptr) { // the first piece asked for, and when
+            for (int i = 0; i < looks; ++i)
+                if (const Gear* g = w.Look(kMe, bags, turn, with ? *with : all, can, from + i * 250ull)) return std::pair<uint32_t, int>{g->entity, i * 250};
+            return std::pair<uint32_t, int>{0u, 0};
+        };
+        {
+            Tracker w;
+            const auto [entity, ms] = first(w, {gear(1, true)}, t, 60);
+            Check(entity == 1 && ms >= 10000 && ms < 10600, "what was there before goes, ten seconds after the choice");
+        }
+        {
+            Tracker w;
+            Check(!first(w, {gear(1, true)}, t, 60, Turn::Now, &rules).first, "not without the choice");
+            Salvage off = all;
+            off.on = false;
+            Tracker v;
+            Check(!first(v, {gear(1, true)}, t, 60, Turn::Now, &off).first, "nor with salvaging off");
+            Tracker x;
+            Check(!first(x, {gear(1, true)}, t, 60, Turn::Never).first, "nor with auto loot off");
+            Tracker y;
+            Check(!first(y, {gear(1, true)}, t, 60, Turn::Wait).first, "nor while a window is open");
+            Check(first(y, {gear(1, true)}, t + 15000, 3).first == 1, "but once it is closed");
+            Tracker z; // the choice passed over in the settings window
+            for (int round = 0; round < 6; ++round) {
+                Check(!first(z, {gear(1, true)}, t + round * 10000, 36).first, "not in its first seconds");
+                Check(!first(z, {gear(1, true)}, t + round * 10000 + 9000, 4, Turn::Now, &rules).first, "and those start again");
+            }
+        }
+        {
+            Tracker w;
+            const std::vector<Gear> kept = {gear(1, false), gear(2, false, true), gear(3, true, true), gear(4, true, false, 2), gear(5, true, false, 0, 11), gear(6, true, false, 0, 5, kStone), gear(7, true, false, -1), gear(0, true)};
+            Check(!first(w, kept, t, 200).first, "never: the action bar, what is worn, too rare, too high, not salvageable or marked, unknown");
+        }
+        { // one after the other, each once until the game had its time
+            Tracker w;
+            std::vector<Gear> bags = {gear(1, true), gear(2, true), gear(3, false)};
+            uint32_t seen[8] = {};
+            int asked = 0;
+            for (uint64_t at = t; at < t + 20000; at += 250)
+                if (const Gear* g = w.Look(kMe, bags, Turn::Now, all, can, at)) {
+                    ++asked, ++seen[g->entity];
+                    const uint32_t gone = g->entity;
+                    std::erase_if(bags, [&](const Gear& b) { return b.entity == gone; });
+                }
+            Check(asked == 2 && seen[1] == 1 && seen[2] == 1, "all of them, and only them");
+        }
+        { // a new piece, once the choice has held for long
+            Tracker w;
+            first(w, {}, t, 60);
+            const auto [entity, ms] = first(w, {gear(1, true)}, t + 15000, 60);
+            Check(entity == 1 && ms >= 3000 && ms < 3600, "picked up or crafted: a few seconds later");
+        }
+        { // changed over: for a moment in the backpack, again and again
+            Tracker w;
+            first(w, {gear(1, false, true)}, t, 60);
+            bool any = false;
+            for (int i = 0; i < 200; ++i) any |= w.Look(kMe, {gear(1, i % 8 != 0, i % 8 == 0)}, Turn::Now, all, can, t + 15000 + i * 250ull) != nullptr;
+            Check(!any, "only what lies there without a break");
+            Tracker v;
+            first(v, {gear(1, false)}, t, 60);
+            v.Look(kMe, {gear(1, true)}, Turn::Now, all, can, t + 15000);
+            Check(!v.Look(kMe, {gear(1, true)}, Turn::Now, all, can, t + 20000), "not looked at in between: a break too");
+            Tracker x;
+            first(x, {gear(1, false)}, t, 60);
+            for (int i = 0; i < 11; ++i) x.Look(kMe, {gear(1, true)}, Turn::Now, all, can, t + 15000 + i * 250ull);
+            x.Stored(1, t + 17800);
+            Check(!first(x, {gear(1, true)}, t + 18000, 11).first, "through a chest: from the start");
+        }
+        { // saved at the last moment
+            for (int how = 0; how < 4; ++how) {
+                Tracker w;
+                for (uint64_t at = t; at < t + 14000; at += 250) w.Look(kMe, {gear(1, true)}, Turn::Wait, all, can, at); // in the queue, with a window open
+                Salvage now = all;
+                now.backpack = how != 3;
+                const Gear g = how == 0 ? gear(1, false) : how == 1 ? gear(1, false, true) : gear(1, true);
+                const auto wanted = [&](uint32_t) { return how != 2; };
+                bool any = false;
+                for (uint64_t at = t + 14000; at < t + 20000; at += 250) any |= w.Look(kMe, {g}, Turn::Now, now, wanted, at) != nullptr;
+                Check(!any, "put into the action bar, put on, marked, or the choice taken back: it stays");
+            }
+        }
+        { // no room for the runes
+            Tracker w;
+            int asked = 0, later = 0;
+            for (uint64_t at = t; at < t + 11 * 60000; at += 250)
+                if (w.Look(kMe, {gear(1, true)}, Turn::Now, all, can, at)) ++(at < t + 9 * 60000 ? asked : later);
+            Check(asked == Tracker::kTries && later > 0, "not over and over, but again after a while");
+        }
+        { // marked in Quick Deposit
+            using keep_marks::Keep;
+            const auto marked = [&](uint32_t entity, Keep kept) { Gear g = gear(entity, true); g.kept = kept; return g; };
+            Tracker w;
+            Check(!first(w, {marked(1, Keep::Yes), marked(2, Keep::Unsure)}, t, 80).first, "marked, or the one that could be: it stays");
+            Check(first(w, {marked(1, Keep::Yes), marked(2, Keep::No)}, t + 20000, 80).first == 2, "the other one goes once that is clear");
+            Tracker v; // marked while it waits for a window to be closed
+            for (uint64_t at = t; at < t + 14000; at += 250) v.Look(kMe, {gear(1, true)}, Turn::Wait, all, can, at);
+            Check(!first(v, {marked(1, Keep::Yes)}, t + 14000, 80).first, "marked at the last moment");
+            for (Keep kept : {Keep::Yes, Keep::Unsure, Keep::No}) { // looted
+                Tracker x;
+                x.Look(kMe, {}, Turn::Now, rules, can, t);
+                x.Taking(kMe, kSword, 9, t);
+                const std::vector<Gear> bags = {marked(9, kept)};
+                Check((x.Look(kMe, bags, Turn::Now, rules, can, t + 250) != nullptr) == (kept != Keep::Yes), "looted gear: only the marked copy itself stays");
+            }
+        }
+        { // looted gear goes as before, and at once
+            Tracker w;
+            w.Look(kMe, {}, Turn::Now, all, can, t);
+            w.Taking(kMe, kSword, 9, t);
+            const std::vector<Gear> bags = {gear(9, true)};
+            Check(w.Look(kMe, bags, Turn::Now, all, can, t + 250) != nullptr, "looted: without the wait");
+            Tracker v;
+            v.Look(kMe, {}, Turn::Now, all, can, t);
+            v.Taking(kMe, kSword, 9, t);
+            const std::vector<Gear> bar = {gear(9, false)};
+            Check(v.Look(kMe, bar, Turn::Now, all, can, t + 250) != nullptr, "looted, and the game put it into the action bar");
+        }
     }
     std::printf("%d checks, %d failed\n", g_run, g_failed);
     return g_failed != 0;

@@ -24,6 +24,7 @@
 #include <cstring>
 #include <atomic>
 #include <mutex>
+#include <thread>
 #include <string>
 #include <vector>
 #include "greeneye.h"
@@ -41,6 +42,9 @@
 #include "picker.h"
 #include "panel.h"
 #include "salvage_rule.h"
+#include "why.h"
+#include "keep_marks.h"
+#include "why_rule.h"
 #ifdef AL_DEV
 #include "ecsnames.h"
 #endif
@@ -134,11 +138,13 @@ struct Status {
     bool mine = true;       // this player's own switch
     bool oldSettings = false; // an Auto Loot before 1.2.0 on the server: only its admins may change what is not "mine"
     bool bosses = true, bases = true;
+    bool similar = false, similarKnown = false; // with bases off: what is like a plant harvested there by hand is harvested too
     bool chests = false, chestsKnown = false; // chestsKnown: the server can open world chests
     bool smash = false, smashKnown = false;   // likewise breaking barrels, crates and furniture
     bool halls = true, hallsKnown = false;    // of the chests, those in the Hollow Halls too (1.4.0 on)
     bool finds = false, findsKnown = false;   // quest and unique finds (1.4.0 on)
     bool salvageKnown = false, salvage = false; // the server can salvage; it is on for this player
+    bool backpackKnown = false, backpack = false; // and the other gear in the backpack too
     int salvageRarity = 1, salvageLevel = 10;   // level 0: any
     int gearLevel = -1;                         // the lowest that is picked up, 0: any; -1: the server knows none
     int64_t yourLimit = filters::kUnset, serverLimit = filters::kDefaultLimit; // filters.h: kUnset, kNoLimit
@@ -149,6 +155,7 @@ std::mutex g_lock; // the chat hook and the UI may run on different threads
 Status g_status;
 bool g_statusChanged = false; // by the window itself: shown from the next UI pass on (TickPanel)
 std::string g_notice;
+std::atomic<ULONGLONG> g_keptHideUntil{0}; // an older server's "unknown command" to TellKept's lines, likewise
 ULONGLONG g_hideUntil = 0; // answers to the window's own lines stay out of the chat until then
 
 ui::Dialog* g_dialog = nullptr;
@@ -184,6 +191,8 @@ std::atomic<bool> g_testOpen{false}, g_testClose{false}, g_testQuick{false};
 std::atomic<uint32_t> g_testLootTarget{0}, g_testLootOffer{0};
 std::atomic<bool> g_testLootBypass{false};
 std::atomic<int> g_testPress{-1};
+std::atomic<int64_t> g_testWhyOpen{-1}; // show this entity in the loot window; 0: close it
+std::atomic<uint32_t> g_testWhy{0};
 std::atomic<int> g_testScreen{-1}; // switch to this HUD screen on the next frame
 std::atomic<int> g_testPanel{0}; // draw panel::DrawTest(n) every frame (0: off)
 bool g_testHasText = false;
@@ -243,7 +252,7 @@ bool HostRoute(const std::string& text)
         return false;
     for (const std::string& answer : answers)
         ParseAnswer(answer.c_str(), answer.size());
-    if (text != "/loot" && text.compare(0, 11, "/loot count") != 0 && text != "/loot full") // (questions, asked again and again)
+    if (text != "/loot" && text.compare(0, 11, "/loot count") != 0 && text != "/loot full" && text.compare(0, 10, "/loot why ") != 0 && text.compare(0, 11, "/loot kept ") != 0) // (asked or told again and again)
         Log("window: '%.200s' to this game's host part", text.c_str());
 #ifdef AL_DEV
     if (text.find("salvage test") != std::string::npos)
@@ -310,14 +319,88 @@ void SendListLines(const picker::Output& out)
         if (!HostRoute(line)) SendHidden(line.c_str());
 }
 
+// Quick Deposit's settings on this PC, "" without it: in the folder beside ours (Greeneye, Kiln), or in the game's.
+std::string QuickDepositIni()
+{
+    std::string own = greeneye::DataPath("");
+    while (!own.empty() && (own.back() == '\\' || own.back() == '/')) own.pop_back();
+    wchar_t dir[MAX_PATH];
+    greeneye::GameDir(dir, MAX_PATH);
+    char game[MAX_PATH * 3] = "";
+    WideCharToMultiByte(CP_ACP, 0, dir, -1, game, sizeof(game), nullptr, nullptr);
+    const std::string file = "quick-deposit.ini";
+    for (const std::string& path : {own.substr(0, own.find_last_of("\\/") + 1) + "quick-deposit\\" + file, game + ("greeneye\\quick-deposit\\" + file), game + file})
+        if (GetFileAttributesA(path.c_str()) != INVALID_FILE_ATTRIBUTES) return path;
+    return {};
+}
+
+// The gear marked with K there, for the world's host to leave alone (salvage.h): once in every world, whenever it changes,
+// and now and then while "Backpack Too" is on (the host drops it when it loses sight of the player: keep_marks::Told).
+// now: at once, before the host hears that a window is closed.
+bool g_keptTold = false; // this world's host has them
+#ifdef AL_DEV
+std::string g_keptExtra; // a mark more, as Quick Deposit would write it
+std::atomic<bool> g_keptAgain{false};
+#endif
+void TellKept(bool now)
+{
+    static ULONGLONG lookAt = 0, sentAt = 0;
+    static FILETIME seen{};
+    static std::vector<std::string> lines = keep_marks::Lines({});
+    const ULONGLONG time = GetTickCount64();
+    if (!now && time < lookAt && g_keptTold) return;
+    if (!g_keptTold && time < sentAt + 1000) return; // it could not be sent just now
+    lookAt = time + 2000;
+    static bool needed = false;
+    const bool before = needed;
+    {
+        std::lock_guard<std::mutex> lock(g_lock);
+        needed = g_status.known && g_status.salvage && g_status.backpack;
+    }
+    if (needed && (!before || time > sentAt + 60000)) g_keptTold = false;
+    static std::string path;
+    if (path.empty()) path = QuickDepositIni();
+    WIN32_FILE_ATTRIBUTE_DATA info{};
+#ifdef AL_DEV
+    if (g_keptAgain.exchange(false)) seen = {};
+#endif
+    if (!path.empty() && GetFileAttributesExA(path.c_str(), GetFileExInfoStandard, &info) && CompareFileTime(&info.ftLastWriteTime, &seen)) {
+        seen = info.ftLastWriteTime;
+        static char list[32768];
+        char id[64] = "";
+        keep_marks::Marks all, gear;
+        GetPrivateProfileStringA("QuickDeposit", "lastCharacter", "", id, sizeof(id), path.c_str()); // the one being played
+        GetPrivateProfileStringA(("Keep." + std::string(id)).c_str(), "keepItems", "<none>", list, sizeof(list), path.c_str());
+        if (!strcmp(list, "<none>")) GetPrivateProfileStringA("QuickDeposit", "keepItems", "", list, sizeof(list), path.c_str()); // no list of its own yet
+        keep_marks::Parse(list, all);
+#ifdef AL_DEV
+        keep_marks::Parse(g_keptExtra, all);
+#endif
+        for (keep_marks::Mark& mark : all)
+            if (const int kind = itemdb::Kind(mark.item); kind < 0 || filters::IsGear(kind)) gear.push_back(std::move(mark));
+        std::vector<std::string> next = keep_marks::Lines(gear);
+        if (next != lines) lines = std::move(next), g_keptTold = false;
+        Log("window: %d kinds of gear marked in Quick Deposit", static_cast<int>(gear.size()));
+    }
+    if (g_keptTold) return;
+    sentAt = time;
+    for (const std::string& line : lines) {
+        if (HostRoute(line)) continue;
+        g_keptHideUntil = time + 5000;
+        if (!SendHidden(line.c_str())) return;
+    }
+    g_keptTold = true;
+}
+
 void UpdatePause(int screen)
 {
     if (screen <= 0) { // no world (the main menu): nothing to send; the server's pause runs out
-        g_paused = false;
+        g_paused = g_keptTold = false;
         return;
     }
     const bool want = screen != A.screenPlaying;
     const ULONGLONG now = GetTickCount64();
+    if (frame::First()) TellKept(g_paused && !want);
     if (want == g_paused && (!want || now - g_pauseSentAt < kPauseRenewMs))
         return;
     if (!arealoot::LocalPause(want) && !SendHidden(want ? "/loot pause on" : "/loot pause off"))
@@ -340,6 +423,9 @@ bool KilnCompanion()
     if (h) CloseHandle(h);
     return h != nullptr;
 }
+
+// Which of the three choices of Inside Bases it is, as "/loot bases" takes it.
+const char* BasesWord(const Status& st) { return st.bases ? "on" : st.similar && st.similarKnown ? "similar" : "off"; }
 
 void KilnControls(int screen)
 {
@@ -383,7 +469,6 @@ void KilnControls(int screen)
     flag(4, &Status::corpses, "/loot corpses ", own);
     flag(5, &Status::harvestables, "/loot harvestables ", own);
     flag(6, &Status::bosses, "/loot bosses ", own);
-    flag(7, &Status::bases, "/loot bases ", own);
     const int64_t limit = st.yourLimit != filters::kUnset ? st.yourLimit : st.serverLimit;
     int most = limit == filters::kNoLimit ? kKilnNoLimit : static_cast<int>(std::min<int64_t>(limit, kKilnNoLimit - 1));
     if (link.Field(8, most, 1, kKilnNoLimit) && st.lists) {
@@ -396,6 +481,7 @@ void KilnControls(int screen)
         lines.push_back(std::string("/loot salvage ") + filters::kRarityNames[st.salvageRarity]);
     if (link.Field(12, st.salvageLevel, 0, filters::Salvage::kMaxLevel) && st.salvageKnown)
         lines.push_back("/loot salvage level " + (st.salvageLevel ? std::to_string(st.salvageLevel) : std::string("any")));
+    flag(18, &Status::backpack, "/loot salvage backpack ", st.backpackKnown);
     flag(13, &Status::chests, "/loot chests ", st.chestsKnown);
     int gear = st.gearLevel < 0 ? 0 : st.gearLevel;
     if (link.Field(14, gear, 0, filters::Salvage::kMaxLevel) && st.gearLevel >= 0) {
@@ -405,6 +491,13 @@ void KilnControls(int screen)
     flag(15, &Status::smash, "/loot smash ", st.smashKnown);
     flag(16, &Status::halls, "/loot halls ", st.hallsKnown);
     flag(17, &Status::finds, "/loot quest ", st.findsKnown);
+    // Two switches there, three choices here: "bases off" takes both off, so with Harvest Similar on it has to be "similar".
+    bool bases = st.bases, similar = st.similar;
+    const bool basesNew = link.Field(7, bases) && own, similarNew = link.Field(19, similar) && st.similarKnown;
+    if (similarNew) st.similar = similar;
+    if (basesNew) st.bases = bases;
+    if (basesNew) lines.push_back(std::string("/loot bases ") + BasesWord(st));
+    if (similarNew && (!basesNew || bases)) lines.push_back(std::string("/loot similar ") + (similar ? "on" : "off"));
     link.Key(0, g_fileKeys.open, g_keys.open);
     link.Key(1, g_fileKeys.quick, g_keys.quick);
     link.Key(2, g_fileKeys.mark, g_keys.mark);
@@ -647,7 +740,7 @@ void Marks(int screen)
         askAt = 0, asked = 0;
     }
     inWorld = screen > 0;
-    if (frame::First() && !known && !g_open && marks::Screen(screen) && frame::Now() >= askAt) { // no answer: the server has no Auto Loot
+    if (frame::First() && !known && !g_open && (marks::Screen(screen) || (A.why && screen == A.screenLootChest)) && frame::Now() >= askAt) { // no answer: the server has no Auto Loot
         askAt = frame::Now() + (++asked <= 3 ? 10000 : 300000);
         if (!HostRoute("/loot")) SendHidden("/loot");
     }
@@ -719,12 +812,13 @@ bool ParseAnswer(const char* text, size_t len)
         if (g_leftLying.size() < 64) g_leftLying.insert(g_leftLying.end(), items.begin(), items.end());
         return true;
     }
-    if (picker::Answer(std::string_view(text, len)))
+    if (picker::Answer(std::string_view(text, len)) || why::Answer(std::string_view(text, len)))
         return true;
     std::string s(text, len);
     std::lock_guard<std::mutex> lock(g_lock);
     if (s.find("only admins can change") != std::string::npos)
         g_notice = lang::T(lang::Str::OldSettings);
+    if (s.find("unknown command") != std::string::npos) why::NotUnderstood();
     size_t r = s.find("radius ");
     if (r == std::string::npos)
         return true; // help or an unknown command: nothing to show
@@ -747,6 +841,8 @@ bool ParseAnswer(const char* text, size_t len)
     st.hallsKnown = !st.halls || s.find("Hall chests on") != std::string::npos;
     st.finds = s.find("Quest finds on") != std::string::npos;
     st.findsKnown = st.finds || s.find("Quest finds off") != std::string::npos;
+    st.similar = s.find("Harvest similar on") != std::string::npos;
+    st.similarKnown = st.similar || s.find("Harvest similar off") != std::string::npos;
     auto limitAt = [&s](const char* before, int64_t& out) {
         const size_t at = s.find(before);
         if (at == std::string::npos) return false;
@@ -768,6 +864,8 @@ bool ParseAnswer(const char* text, size_t len)
         const size_t level = words.rfind("level ");
         st.salvageLevel = level == std::string::npos ? 0 : atoi(words.c_str() + level + 6);
     }
+    st.backpack = s.find("Salvage backpack: on") != std::string::npos;
+    st.backpackKnown = st.backpack || s.find("Salvage backpack: off") != std::string::npos;
     g_status = st;
     return true;
 }
@@ -793,10 +891,10 @@ Answer Classify(void* store, uint8_t type, const uint64_t* text, uint32_t handle
     if (!ParseAnswer(line.data(), line.size()))
         return kPass;
     if (line.starts_with("[Auto Loot] list ") || line.starts_with("[Auto Loot] count ") || line.starts_with("[Auto Loot] full ") || line.starts_with("[Auto Loot] set ") ||
-        line.starts_with(salvage::kDoneLine) || line.starts_with(left::kLine) || line.ends_with('\t'))
+        line.starts_with(salvage::kDoneLine) || line.starts_with(left::kLine) || line.starts_with(why::kLine) || line.ends_with('\t'))
         return kHide; // the item page's, Kiln's, or shown in another way (ShowNews)
     std::lock_guard<std::mutex> lock(g_lock);
-    if (GetTickCount64() < g_hideUntil)
+    if (GetTickCount64() < g_hideUntil || (GetTickCount64() < g_keptHideUntil && line.find("unknown command") != line.npos))
         return kHide;
     return type == kTypeHidden ? kShow : kPass;
 }
@@ -990,6 +1088,8 @@ void TickPanel()
     view.harvestables = st.harvestables;
     view.bosses = st.bosses;
     view.bases = st.bases;
+    view.similar = st.similar;
+    view.similarKnown = st.similarKnown;
     view.chests = st.chests;
     view.chestsKnown = st.chestsKnown;
     view.smash = st.smash;
@@ -1001,6 +1101,8 @@ void TickPanel()
     view.lists = st.lists;
     view.salvageKnown = st.salvageKnown;
     view.salvage = st.salvage;
+    view.backpackKnown = st.backpackKnown;
+    view.backpack = st.backpack;
     view.salvageRarity = st.salvageRarity;
     view.salvageLevel = g_pendingLevel >= 0 ? g_pendingLevel : st.salvageLevel;
     view.topLevel = itemdb::TopGearLevel();
@@ -1125,6 +1227,23 @@ void TickPanel()
         *field[changes.toggled] = changes.toggledOn;
         g_statusChanged = true;
     }
+    if (changes.salvage >= 0) {
+        const bool on = changes.salvage > 0, backpack = changes.salvage == 2;
+        if (on && backpack != st.backpack) SendChat(std::string("/loot salvage backpack ") + (backpack ? "on" : "off")); // first: nothing in it is salvaged in between
+        if (on != st.salvage) SendChat(std::string("/loot salvage ") + (on ? "on" : "off"));
+        std::lock_guard<std::mutex> lock(g_lock);
+        g_status.salvage = on;
+        if (on) g_status.backpack = backpack;
+        g_statusChanged = true;
+    }
+    if (changes.bases >= 0) {
+        st.bases = changes.bases == 2;
+        if (!st.bases) st.similar = changes.bases == 1;
+        SendChat(std::string("/loot bases ") + BasesWord(st));
+        std::lock_guard<std::mutex> lock(g_lock);
+        g_status.bases = st.bases, g_status.similar = st.similar;
+        g_statusChanged = true;
+    }
     if (changes.chests >= 0) {
         const bool open = changes.chests > 0, halls = changes.chests == 2;
         if (open && halls != st.halls) SendChat(std::string("/loot halls ") + (halls ? "on" : "off")); // first: none of them is opened in between
@@ -1135,9 +1254,9 @@ void TickPanel()
         g_statusChanged = true;
     }
 #ifdef AL_DEV
-    char snap[760];
-    sprintf_s(snap, "{\"open\":true,\"panel\":true,\"known\":%s,\"lists\":%d,\"bosses\":%d,\"bases\":%d,\"radius\":%g,\"mine\":%d,\"items\":%d,\"corpses\":%d,\"harvestables\":%d,\"chests\":%d,\"halls\":%d,\"finds\":%d,\"smash\":%d,\"salvageKnown\":%d,\"salvage\":%d,\"rarity\":%d,\"level\":%d,\"top\":%d,\"status\":%s}",
-              st.known ? "true" : "false", st.lists, st.bosses, st.bases, st.radius, st.mine, st.items, st.corpses, st.harvestables, st.chestsKnown ? st.chests : -1, st.hallsKnown ? st.halls : -1, st.findsKnown ? st.finds : -1, st.smashKnown ? st.smash : -1, st.salvageKnown, st.salvage, st.salvageRarity, st.salvageLevel, view.topLevel, JsonString(status).c_str());
+    char snap[780];
+    sprintf_s(snap, "{\"open\":true,\"panel\":true,\"known\":%s,\"lists\":%d,\"bosses\":%d,\"bases\":%d,\"similar\":%d,\"radius\":%g,\"mine\":%d,\"items\":%d,\"corpses\":%d,\"harvestables\":%d,\"chests\":%d,\"halls\":%d,\"finds\":%d,\"smash\":%d,\"salvageKnown\":%d,\"salvage\":%d,\"backpack\":%d,\"rarity\":%d,\"level\":%d,\"top\":%d,\"status\":%s}",
+              st.known ? "true" : "false", st.lists, st.bosses, st.bases, st.similarKnown ? st.similar : -1, st.radius, st.mine, st.items, st.corpses, st.harvestables, st.chestsKnown ? st.chests : -1, st.hallsKnown ? st.halls : -1, st.findsKnown ? st.finds : -1, st.smashKnown ? st.smash : -1, st.salvageKnown, st.salvage, st.backpackKnown ? st.backpack : -1, st.salvageRarity, st.salvageLevel, view.topLevel, JsonString(status).c_str());
     std::lock_guard<std::mutex> lock(g_lock);
     g_testSnapshot = snap;
 #endif
@@ -1308,6 +1427,18 @@ void ShowNews(int screen)
     panel::DrawLeft(rows, count);
 }
 
+// Why auto loot left what is in the corpse or chest that is open.
+void ShowWhy(int screen)
+{
+    if (std::string line; frame::First() && arealoot::LocalWhy(line)) ParseAnswer(line.data(), line.size());
+    bool known;
+    {
+        std::lock_guard<std::mutex> lock(g_lock);
+        known = g_status.known && g_status.lists; // (marks::Screen's question was answered)
+    }
+    why::Tick(screen, known, [](const std::string& line) { if (!HostRoute(line)) SendHidden(line.c_str()); });
+}
+
 void Tick()
 {
     frame::Next();
@@ -1362,6 +1493,7 @@ void Tick()
     QuickKey(focused, padNow, screen);
     Marks(screen);
     ShowNews(screen);
+    ShowWhy(screen);
     if (screen == A.screenPlaying) g_padPlayUntil = GetTickCount64() + 250;
     if (pressed && !g_open && screen == A.screenPlaying)
         g_openPending = true;
@@ -1386,6 +1518,19 @@ void Tick()
             g_testPanel = 0;
         }
     }
+    // The loot window only shows what the player stands at, and the game writes that once a frame. For the test a thread keeps
+    // the player's own number there for up to half a minute, so the window lists the backpack.
+    if (int64_t wanted = g_testWhyOpen.exchange(-1); wanted >= 0) {
+        g_testWhy = static_cast<uint32_t>(wanted);
+        if (wanted) {
+            std::thread([client = static_cast<uint8_t*>(ui::Client())] {
+                for (const ULONGLONG until = GetTickCount64() + 30000; g_testWhy.load() && GetTickCount64() < until;)
+                    for (int i = 0; i < 1000; ++i) *reinterpret_cast<volatile uint32_t*>(client + A.looted) = g_testWhy.load() ? g_testWhy.load() : *reinterpret_cast<volatile uint32_t*>(client + A.looted), _mm_pause();
+                g_testWhy = 0, g_testScreen = A.screenPlaying;
+            }).detach();
+        }
+    }
+    if (g_testWhy.load() && frame::First() && Screen() == A.screenPlaying) OpenScreen(A.screenLootChest);
     if (int wanted = g_testScreen.exchange(-1); wanted >= 0) {
         OpenScreen(static_cast<uint8_t>(wanted));
         Log("window: screen %d requested (bridge)", wanted);
@@ -1623,7 +1768,7 @@ bool Init()
         Log("XInput is not as expected; the game also sees the controller's Auto Loot buttons");
     // UiCommandLoop: push rbx/rbp/rsi/rdi/r12/r13/r14/r15 (13 bytes).
     g_originalLoop = reinterpret_cast<CommandLoopFn>(InstallHookChained(loop, reinterpret_cast<void*>(&CommandLoopHook), 13));
-    if (g_panelReady) marks::Init();
+    if (g_panelReady) marks::Init(), why::Init();
     if (!g_originalAppend || !g_originalPlayState || !g_originalLoop) {
         Log("hooks: could not patch the game");
         return false;
@@ -1723,6 +1868,20 @@ extern "C" __declspec(dllexport) int AutoLootTest(const char* cmd, char* out, in
     else if (!strncmp(cmd, "marks", 5)) { // "marks": what is marked and pointed at; "marks press": the key
         if (strstr(cmd, "press")) marks::TestPress();
         const std::string report = marks::Report();
+        if (out && size > 0) strncpy_s(out, size, report.c_str(), _TRUNCATE);
+        return 1;
+    }
+    else if (!strncmp(cmd, "whyopen ", 8)) { // "whyopen <player's entity> <1: a boss's>"; "whyopen 0" closes it
+        unsigned entity = 0, boss = 0;
+        ok = sscanf_s(cmd + 8, "%u %u", &entity, &boss) >= 1;
+        if (ok) arealoot::TestWhy(entity, boss != 0), g_testWhyOpen = entity;
+    }
+    else if (!strncmp(cmd, "kept", 4)) { // "kept Bronze Sword #1125155603 x1": as if marked in Quick Deposit; "kept": no longer
+        g_keptExtra = cmd[4] ? cmd + 5 : "";
+        g_keptAgain = true;
+    }
+    else if (!strcmp(cmd, "why")) { // what keeps the things in the open loot window
+        const std::string report = why::Report();
         if (out && size > 0) strncpy_s(out, size, report.c_str(), _TRUNCATE);
         return 1;
     }

@@ -43,6 +43,7 @@ struct Salvage {
     bool on = false;
     int rarity = 1; // uncommon
     int level = 10;
+    bool backpack = false; // and all other gear in the backpack that fits both, however it got there
     bool operator==(const Salvage&) const = default;
 };
 inline constexpr const char* kRarityNames[Salvage::kRarities] = {"common", "uncommon", "rare", "epic", "legendary"};
@@ -61,15 +62,16 @@ inline bool Salvages(const Salvage& s, int rarity, int level)
 
 // What auto loot does, and how far it reaches.
 // kHalls: of the chests, those in the Hollow Halls too. kFinds: what a quest asks for and what is found nowhere else, wherever
-// it stands or lies; off: it is left for the player's own hands.
-enum Way { kLoose, kCorpses, kHarvestables, kBosses, kBases, kChests, kBreak, kHalls, kFinds, kWays };
+// it stands or lies; off: it is left for the player's own hands. kSimilar: with kBases off, a plant harvested there by hand
+// brings in the others like it (similar_rule.h).
+enum Way { kLoose, kCorpses, kHarvestables, kBosses, kBases, kChests, kBreak, kHalls, kFinds, kSimilar, kWays };
 struct WayName { char token; const char* line; }; // in a token, and in the file
-inline constexpr WayName kWayNames[kWays] = {{'L', "loose loot"}, {'C', "corpses"}, {'H', "harvestables"}, {'B', "bosses"}, {'I', "inside bases"}, {'X', "chests"}, {'S', "smashing"}, {'D', "hollow halls chests"}, {'Q', "quest and unique finds"}};
+inline constexpr WayName kWayNames[kWays] = {{'L', "loose loot"}, {'C', "corpses"}, {'H', "harvestables"}, {'B', "bosses"}, {'I', "inside bases"}, {'X', "chests"}, {'S', "smashing"}, {'D', "hollow halls chests"}, {'Q', "quest and unique finds"}, {'P', "harvest similar"}};
 constexpr int kMinRadius = 10, kMaxRadius = 500; // in tenths of a meter, as everywhere here
 
 struct Looting {
     int radius = 50;
-    bool on[kWays] = {true, true, false, true, true, false, false, true, false};
+    bool on[kWays] = {true, true, false, true, true, false, false, true, false, false};
     float Meters() const { return radius * 0.1f; }
     bool operator==(const Looting&) const = default;
 };
@@ -214,9 +216,11 @@ inline bool Takes(const Player& p, uint32_t item, int category, bool currency, i
 //   I123- I123+ I123.     an item (. also clears nothing else: its limit stays)
 //   I123=500 I123=0 I123=.  an item's limit
 //   S+ S- SR2 SL10 SL0    salvaging looted gear: on, off, the highest rarity (0..4) and level (0: any)
+//   SB+ SB-               and what else is in the backpack: too, or not
 //   WR75 WR.              how auto loot works: the radius in tenths of a meter, or the host's again
 //   WL+ WL- WL.           loose loot on, off, the host's; WC corpses, WH harvestables, WB bosses, WI inside bases, WX chests,
-//                         WS smashing barrels, crates and furniture, WD chests in the Hollow Halls, WQ quest and unique finds
+//                         WS smashing barrels, crates and furniture, WD chests in the Hollow Halls, WQ quest and unique finds,
+//                         WP harvesting what is like a plant harvested by hand in a base, while WI is off
 //   D1000                 what the limit is for players who set none (only in a list: the host's to say)
 //   X                     forget everything (the player's list starts over)
 
@@ -318,6 +322,7 @@ inline bool Edit(Player& p, std::string_view t, int64_t* serverLimit = nullptr)
     }
     if (kind == 'S') {
         if (rest == "+" || rest == "-") return p.salvage.on = rest == "+", true;
+        if (rest == "B+" || rest == "B-") return p.salvage.backpack = rest == "B+", true;
         uint64_t v = 0;
         const bool rarity = !rest.empty() && rest[0] == 'R', level = !rest.empty() && rest[0] == 'L';
         if ((!rarity && !level) || !detail::Number(rest.substr(1), rarity ? Salvage::kRarities - 1 : Salvage::kMaxLevel, v)) return false;
@@ -376,6 +381,7 @@ inline std::vector<std::string> Tokens(const Player& p, int64_t serverLimit)
     if (p.salvage.on != usual.on) out.push_back(p.salvage.on ? "S+" : "S-");
     if (p.salvage.rarity != usual.rarity) out.push_back("SR" + std::to_string(p.salvage.rarity));
     if (p.salvage.level != usual.level) out.push_back("SL" + std::to_string(p.salvage.level));
+    if (p.salvage.backpack != usual.backpack) out.push_back(p.salvage.backpack ? "SB+" : "SB-");
     if (p.choices.radius) out.push_back("WR" + std::to_string(p.choices.radius));
     for (int i = 0; i < kWays; ++i)
         if (p.choices.on[i] != Rule::None) out.push_back(std::string("W") + kWayNames[i].token + detail::SignOf(p.choices.on[i]));
@@ -462,6 +468,10 @@ struct Store {
             }
         if (key == "radius") return ParseRadius(value, p.choices.radius);
         if (key == "salvage rarity") return ParseRarity(value, p.salvage.rarity);
+        if (key == "salvage backpack") {
+            if (value != "on" && value != "off") return false;
+            return p.salvage.backpack = value == "on", true;
+        }
         uint64_t id = 0;
         if (key == "gear level") {
             if (value == "any") return p.gearLevel = 0, true;
@@ -528,7 +538,8 @@ struct Store {
             "# this file.\n"
             "#   radius = 7.5               how far it reaches, 1 to 50 meters\n"
             "#   loose loot = on            and corpses, harvestables, bosses (elites too), inside bases, chests, hollow halls chests,\n"
-            "#                              smashing, quest and unique finds: on or off\n"
+            "#                              smashing, quest and unique finds, harvest similar (in bases, while inside bases is off):\n"
+            "#                              on or off\n"
             "#   others = leave             take only what is listed\n"
             "#   limit = 500                stop each item at 500 (backpack and all bases' storage together); none: no limit.\n"
             "#                              Runes and other currency have no limit, except one of their own: item <id> = 5000\n"
@@ -538,6 +549,8 @@ struct Store {
             "#   salvage = on               salvage the gear auto loot picks up, for its runes (off without this line)\n"
             "#   salvage rarity = uncommon  only up to this: common, uncommon, rare, epic, legendary\n"
             "#   salvage level = 10         and only up to this level; any: every level\n"
+            "#   salvage backpack = on      and all other gear in the backpack up to those two, but nothing worn, in the action bar or\n"
+            "#                              marked (off without this line)\n"
             "#   item 1798662696 = leave    one item; take, 2000 takes it up to 2000\n"
             "# Without a line it is as autoloot.ini says; each item is taken up to 1000.\n";
         // before the players' sections: after one, a loose line would belong to that player when read again
@@ -566,6 +579,7 @@ struct Store {
                 out += std::string("salvage = ") + (p.salvage.on ? "on" : "off") + "\n";
                 out += std::string("salvage rarity = ") + kRarityNames[p.salvage.rarity] + "\n";
                 out += "salvage level = " + (p.salvage.level == Salvage::kAnyLevel ? std::string("any") : std::to_string(p.salvage.level)) + "\n";
+                if (p.salvage.backpack) out += "salvage backpack = on\n";
             }
             for (auto& [id, r] : p.categories) out += "category " + std::to_string(id) + " = " + word(r) + tail(true, static_cast<uint32_t>(id));
             for (auto& [id, r] : p.items) {

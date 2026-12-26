@@ -9,7 +9,7 @@ namespace lang {
 enum class Str : int {
     // the settings page
     Title, RowRadius, RowMine, RowItems, RowCorpses, RowHarvest, RowBosses, RowBases, RowChests, RowBreak, RowFinds,
-    RowSalvage, RowRarity, RowLevel, AnyLevel, On, Off, ChestsOutside, ItemsButton,
+    RowSalvage, RowRarity, RowLevel, AnyLevel, On, Off, ChestsOutside, BasesSimilar, SalvageAll, ItemsButton,
     Asking, NoAnswer, ServerOff, OldSettings, OldServer,
     // beside the settings: what the one pointed at does
     Close, Current, Default, QuickTip, MarkTip,
@@ -30,6 +30,9 @@ enum class Str : int {
     Salvaged, LevelIs, // %d the level
     NotPicked, // and the one about what was left lying
     ChestUnique, ChestQuest, // a chest left shut for what is in it
+    // why an item stays, in the loot window (why.cpp)
+    WhySetTo, WhyVisitor, WhyOther, WhySkipped, WhyCategory, WhyNotListed,
+    WhyLimit, WhyGear, WhyRadius, WhyFull, WhyTaken,
     // keen::ItemCategory 0..16, in its order
     Category0, Category1, Category2, Category3, Category4, Category5, Category6, Category7, Category8, Category9,
     Category10, Category11, Category12, Category13, Category14, Category15, Category16,

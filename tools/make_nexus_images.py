@@ -1,5 +1,5 @@
 """Listing images for Greeneye's Autoloot, in the look of the other mods' (Georgia, gold boxes, dashed arrows).
-Raw shots (2560 x 1600, taken in the game): _release/auto-loot-1.3.0/images/raw. Usage: python tools/make_nexus_images.py"""
+Raw shots (2560 x 1600, taken in the game): _release/auto-loot-<version>/images/raw. Usage: python tools/make_nexus_images.py"""
 import os
 from PIL import Image, ImageDraw, ImageEnhance, ImageFilter
 
@@ -209,3 +209,23 @@ heading(im, "Barrels, chests, plants and old gear", "All four are off until you 
 for i, shot in enumerate(("settings-smash", "settings-chests", "settings-harvestables", "settings-salvage")):
     piece(shot, (1056, 134, 1654, 1070), (41 + i * 586, 205), 560, above=16)
 finish(im, "06-chests-plants-salvage.jpg")
+
+# 10 the preview card of 1.5.0 --------------------------------------------------------------------
+# the pictures at the top are the ones of Kiln's page (kiln/previews)
+RAW = OUT.replace("1.4.0", "1.5.0") + "raw/"
+OUT = OUT.replace("1.4.0", "1.5.0")
+im = ImageEnhance.Brightness(raw("settings-bases").resize((2400, 1700)).filter(ImageFilter.GaussianBlur(38))).enhance(0.38).convert("RGBA")
+heading(im, "GREENEYE'S AUTOLOOT 1.5.0", "New: harvest one plant and the rest of the bed follows, and salvage the old gear in your backpack")
+for x, art, shot, box, title, text in (
+        (60, "harvest-similar", "settings-bases", (1056, 372, 1654, 745), "Inside Bases: Harvest Similar", "everything else in your base stays as it is"),
+        (1230, "salvage-backpack", "settings-salvage", (1056, 527, 1654, 900), "Salvage Gear: Backpack Too", "up to the rarity and level you set")):
+    top = Image.open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "../kiln/previews", art + ".png")).convert("RGB")
+    top = top.resize((1110, round(top.height * 1110 / top.width)), Image.LANCZOS)
+    im.paste(top, (x, 210))
+    ring(im, (x - 4, 206, x + 1114, 214 + top.height))
+    y = 210 + top.height + 36
+    callout(im, x, y, title, text, size=50, width=1110)
+    piece(shot, box, (x, y + 160), 1110)
+callout(im, 60, 1545, "Loot says why it stayed", "open a corpse or a chest and look at the item", size=50, width=1110)
+callout(im, 1230, 1545, "Speaks the game's language", "the one you picked in the game's settings", size=50, width=1110)
+finish(im, "00-new-in-1.5.0.jpg")

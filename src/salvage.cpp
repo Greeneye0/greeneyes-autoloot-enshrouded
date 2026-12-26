@@ -27,9 +27,9 @@ SystemFn g_original = nullptr;
 
 constexpr uint32_t kInventory = ecs::Id("keen::ecs::Inventory"), kInventorySetup = ecs::Id("keen::ecs::InventorySetup");
 constexpr uint32_t kItemState = ecs::Id("keen::ecs::ItemState"), kPlayerInput = ecs::Id("keen::ecs::PlayerInput");
-constexpr uint32_t kConsumed = ecs::Id("keen::ecs::ServerConsumedPlayerInput");
+constexpr uint32_t kConsumed = ecs::Id("keen::ecs::ServerConsumedPlayerInput"), kSlots = ecs::Id("keen::ecs::SlotSelection");
 constexpr int kStacks = 8, kActionSize = 24;
-enum : uint8_t { kCustomization = 1, kEquipment = 2, kCurrency = 3 }; // keen::InventoryCategory
+enum : uint8_t { kCustomization = 1, kEquipment = 2, kCurrency = 3, kGeneric = 4 }; // keen::InventoryCategory
 constexpr ULONGLONG kLookMs = 250;
 
 struct Request {
@@ -73,6 +73,8 @@ void Tell(uint64_t account, const Done& piece, ULONGLONG now)
     g_anyUntold = true;
 }
 
+std::mutex g_toldLock;
+std::map<uint64_t, keep_marks::Told> g_told; // by account
 #ifdef AL_DEV
 struct {
     uint64_t account = 0;
@@ -83,6 +85,7 @@ struct {
     uint64_t account = 0;
     uint32_t item = 0;
     ULONGLONG until = 0;
+    bool stowed = false; // "Backpack Too"
 } g_auto; // the automatic rule for one item only, whatever the player's own setting is
 bool OnlyTestItem(uint32_t item) { return item == g_auto.item && itemdb::Salvageable(item); }
 std::map<uint64_t, std::string> g_bags;
@@ -108,7 +111,16 @@ int ReadGear(uint64_t* ctx, uint32_t player, Gear* out, int max, const bag_pages
         const uint8_t* setup = ecs::ComponentOf(ecs::WorldRecord(ctx, player), setupType);
         const uint16_t inventoryType = ecs::TypeIndex(ctx, kInventory), stateType = ecs::TypeIndex(ctx, kItemState);
         if (!setup || inventoryType == 0xffff || stateType == 0xffff) return -1;
+        // the two rows of the action bar; while they are not known, nothing counts as lying in the backpack
+        uint32_t bar[2] = {};
+        if (const uint8_t* slots = A.salvageBackpack ? ecs::ComponentOf(ecs::WorldRecord(ctx, player), ecs::TypeIndex(ctx, kSlots)) : nullptr) memcpy(bar, slots + A.actionBar, sizeof(bar));
         bag_pages::Collect(setup, A.links, A.linkCategories, [&](uint32_t e) { return ecs::ComponentOf(ecs::RecordIn(world, e), setupType); }, pages);
+        bool barKnown = bar[0] && bar[1] && bar[0] != bar[1];
+        for (const uint32_t row : bar) {
+            bool there = false;
+            for (int i = 0; i < pages.count; ++i) there |= pages.at[i].entity == row;
+            barKnown &= there;
+        }
         int n = 0;
         for (int i = 0; i < pages.count; ++i) {
             const auto [entity, category] = pages.at[i];
@@ -131,6 +143,7 @@ int ReadGear(uint64_t* ctx, uint32_t player, Gear* out, int max, const bag_pages
                 uint32_t holder;
                 memcpy(&holder, state + A.stateSlot + A.slotEntity, 4);
                 if (state[A.stateSlot + A.slotIndex] != i * kStacks + s && holder != entity) g.worn = true;
+                g.stowed = barKnown && !g.worn && category == kGeneric && entity != bar[0] && entity != bar[1] && filters::IsGear(itemdb::Kind(g.item));
             }
         }
         return n;
@@ -298,6 +311,27 @@ void Stored(void* registry, const uint32_t* pieces, int count)
     for (int i = 0; i < count; ++i) tracker.Stored(pieces[i], now);
 }
 
+void TellKept(uint64_t account, std::string_view line)
+{
+    if (!account) return;
+    std::lock_guard<std::mutex> lock(g_toldLock);
+    keep_marks::Told& told = g_told[account];
+    const keep_marks::Marks before = told.All();
+    if (told.Take(line, GetTickCount64()) && told.All() != before) Log("salvage: account %llX has %d kinds of gear marked in Quick Deposit", static_cast<unsigned long long>(account), static_cast<int>(told.All().size()));
+}
+
+namespace {
+// Which of the pieces are marked. False: this player's game has not told it.
+bool MarkKept(uint64_t account, std::vector<Gear>& bags, uint64_t now)
+{
+    std::lock_guard<std::mutex> lock(g_toldLock);
+    keep_marks::Told& told = g_told[account];
+    if (!told.Known(now)) return false;
+    for (Gear& g : bags) g.kept = keep_marks::Kept(told.All(), bags, g);
+    return true;
+}
+} // namespace
+
 void Tick(uint64_t* ctx, uint32_t player, uint64_t account, Turn turn, const filters::Player& rules)
 {
     if (!Available() || !account || !player) return;
@@ -314,15 +348,20 @@ void Tick(uint64_t* ctx, uint32_t player, uint64_t account, Turn turn, const fil
     const int n = ReadGear(ctx, player, gear, bag_pages::kMaxPages * kStacks, before, pages);
     if (n < 0) return;
     before = pages;
-    const std::vector<Gear> bags(gear, gear + n);
+    std::vector<Gear> bags(gear, gear + n);
+    const bool told = MarkKept(account, bags, now); // the marks hold for looted gear too
     w.firstLook.emplace(account, now);
     const Gear* piece = nullptr;
 #ifdef AL_DEV
     if (g_auto.account == account && now < g_auto.until)
-        piece = w.tracker.Look(account, bags, turn, {true, 1, 10}, OnlyTestItem, now);
+        piece = w.tracker.Look(account, bags, turn, g_auto.stowed && told ? filters::Salvage{true, filters::Salvage::kRarities - 1, filters::Salvage::kAnyLevel, true} : filters::Salvage{true, 1, 10}, OnlyTestItem, now);
     else
 #endif
-        piece = w.tracker.Look(account, bags, turn, rules.salvage, [&](uint32_t item) { return itemdb::Salvageable(item) && filters::Wanted(rules, item, itemdb::Kind(item)); }, now);
+    {
+        filters::Salvage wanted = rules.salvage;
+        wanted.backpack &= told;
+        piece = w.tracker.Look(account, bags, turn, wanted, [&](uint32_t item) { return itemdb::Salvageable(item) && filters::Wanted(rules, item, itemdb::Kind(item)); }, now);
+    }
     for (const Tracker::Stay& stay : w.tracker.Stays()) {
         Log("salvage: account %llX: %s stays: %s", static_cast<unsigned long long>(account), Describe(stay.gear).c_str(), stay.why);
         w.asked.erase(stay.gear.entity);
@@ -343,8 +382,9 @@ void Tick(uint64_t* ctx, uint32_t player, uint64_t account, Turn turn, const fil
     for (const Gear& g : bags) {
         char slot[64];
         snprintf(slot, sizeof(slot), "e%u slot %llx%s%s ", g.entity, static_cast<unsigned long long>(g.slot), g.worn ? " worn" : "",
-                 itemdb::Salvageable(g.item) ? " salvageable" : "");
-        seen += slot + Describe(g) + "; ";
+                 itemdb::Salvageable(g.item) ? g.stowed ? " salvageable stowed" : " salvageable" : g.stowed ? " stowed" : "");
+        seen += g.kept == keep_marks::Keep::Yes ? std::string(slot) + "marked " : g.kept == keep_marks::Keep::Unsure ? std::string(slot) + "marked? " : slot;
+        seen += Describe(g) + "; ";
     }
     g_bags[account] = seen;
     if (!piece && g_test.account == account && now < g_test.until) {
@@ -394,8 +434,12 @@ std::string Test(const std::string& args, uint64_t account)
     if (sscanf_s(args.c_str(), "loot %u", &item) == 1) {
         const ULONGLONG now = GetTickCount64();
         for (auto& [registry, w] : g_worlds) w->tracker.Taking(account, item, 0, now);
-        g_auto.account = account, g_auto.item = item, g_auto.until = now + 15000;
+        g_auto.account = account, g_auto.item = item, g_auto.until = now + 15000, g_auto.stowed = false;
         return itemdb::Salvageable(item) ? "marked" : "marked, but not salvageable";
+    }
+    if (sscanf_s(args.c_str(), "stow %u", &item) == 1) { // "Backpack Too" for a minute, for this item alone
+        g_auto.account = account, g_auto.item = item, g_auto.until = GetTickCount64() + 60000, g_auto.stowed = true;
+        return itemdb::Salvageable(item) ? "a minute" : "a minute, but not salvageable";
     }
     if (args.starts_with("say ")) {
         std::vector<Done> pieces;
@@ -404,7 +448,9 @@ std::string Test(const std::string& args, uint64_t account)
         return "said";
     }
     if (args == "kinds") return itemdb::SalvageKinds();
-    return g_bags[account];
+    int n = 0; // too long for a line of chat: into the log
+    for (size_t at = 0, end; (end = g_bags[account].find("; ", at)) != std::string::npos; at = end + 2, ++n) Log("salvage: bag: %s", g_bags[account].substr(at, end - at).c_str());
+    return std::to_string(n) + " pieces, see autoloot.log";
 }
 #endif
 

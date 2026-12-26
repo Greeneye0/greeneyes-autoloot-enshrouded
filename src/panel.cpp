@@ -381,7 +381,7 @@ namespace {
 constexpr int kSwitches = 10;
 constexpr float kNewsSide = 40, kNewsTop = 0.46f, kNewsW = 640, kNewsEach = 50, kNewsRow = 46; // the messages: at the right under the map; the game's own pickups are at the left
 constexpr float kTrackEnd = 0.84f, kEndGap = 51.5f, kStartInset = 1.3f; // the native slider's track (DrawRows)
-OptionRow g_panelRows[kSwitches], g_rarityRow, g_chestsRow; // g_chestsRow: with the choice about the Hollow Halls
+OptionRow g_panelRows[kSwitches], g_rarityRow, g_chestsRow, g_basesRow, g_salvageRow; // the last three: with a third choice
 struct Slider {
     alignas(16) uint8_t config[0x100] = {};
     float shown = 5.0f;
@@ -434,11 +434,16 @@ void PanelInit()
     using lang::Str;
     static constexpr Str kNames[kSwitches] = {Str::RowMine, Str::RowItems, Str::RowCorpses, Str::RowHarvest, Str::RowBosses, Str::RowBases, Str::RowSalvage, Str::RowChests, Str::RowBreak, Str::RowFinds};
     for (int i = 0; i < kSwitches; ++i) g_panelRows[i].Init(lang::T(kNames[i]), lang::T(Str::Off), lang::T(Str::On));
-    g_chestsRow.Init(lang::T(Str::RowChests), lang::T(Str::Off), lang::T(Str::ChestsOutside));
-    const ui::Text all = ui::MakeText(lang::T(Str::On));
-    *reinterpret_cast<uint32_t*>(g_chestsRow.desc + 0x60) = 2;
-    memcpy(g_chestsRow.desc + 0x68, &all, sizeof(all));
-    g_chestsRow.desc[0xc00] = 3;
+    auto three = [](OptionRow& row, Str name, Str second, Str third) {
+        row.Init(lang::T(name), lang::T(Str::Off), lang::T(second));
+        const ui::Text last = ui::MakeText(lang::T(third));
+        *reinterpret_cast<uint32_t*>(row.desc + 0x60) = 2;
+        memcpy(row.desc + 0x68, &last, sizeof(last));
+        row.desc[0xc00] = 3;
+    };
+    three(g_chestsRow, Str::RowChests, Str::ChestsOutside, Str::On);
+    three(g_basesRow, Str::RowBases, Str::BasesSimilar, Str::On);
+    three(g_salvageRow, Str::RowSalvage, Str::On, Str::SalvageAll);
     // the two limits belong to the switch above them: their names stand further in (the row places the text itself)
     static std::string rarityName, levelName; // (the slider keeps a pointer to its name)
     const std::string inset = "     ";
@@ -827,6 +832,9 @@ void Explain(int row, const View& v, float x, float y, float w, float h)
     char set = 0;
     auto onOff = [](bool on) { return std::string(T(on ? Str::On : Str::Off)); };
     auto level = [](int l) { return l ? std::to_string(l) : std::string(T(Str::AnyLevel)); };
+    // the third choice some rows have, and whether the server's Auto Loot knows it (an older one doesn't)
+    const Str third = row == kSalvageRow ? Str::SalvageAll : row == kBasesRow ? Str::BasesSimilar : Str::ChestsOutside;
+    const bool thirdKnown = row == kSalvageRow ? v.backpackKnown : row == kBasesRow ? v.similarKnown : v.hallsKnown;
     auto choice = [&](bool on, bool usually) { now = onOff(on), first = onOff(usually), set = on ? '+' : '-'; };
     switch (row) {
     case kMineRow: choice(v.mine, true); break;
@@ -835,14 +843,20 @@ void Explain(int row, const View& v, float x, float y, float w, float h)
     case kCorpsesRow: choice(v.corpses, usual.on[filters::kCorpses]); break;
     case kChestsRow:
         choice(v.chests, usual.on[filters::kChests]);
-        if (v.chests && v.hallsKnown && !v.halls) now = T(Str::ChestsOutside), set = '~';
+        if (v.chests && thirdKnown && !v.halls) now = T(third), set = '~';
         break;
     case kFindsRow: choice(v.finds, usual.on[filters::kFinds]); break;
     case kBreakRow: choice(v.smash, usual.on[filters::kBreak]); break;
     case kHarvestRow: choice(v.harvestables, usual.on[filters::kHarvestables]); break;
     case kBossesRow: choice(v.bosses, usual.on[filters::kBosses]); break;
-    case kBasesRow: choice(v.bases, usual.on[filters::kBases]); break;
-    case kSalvageRow: choice(v.salvage, usualSalvage.on); break;
+    case kBasesRow:
+        choice(v.bases, usual.on[filters::kBases]);
+        if (!v.bases && thirdKnown && v.similar) now = T(third), set = '~';
+        break;
+    case kSalvageRow:
+        choice(v.salvage, usualSalvage.on);
+        if (v.salvage && thirdKnown && v.backpack) now = T(third), set = '~';
+        break;
     case kRarityRow: now = gametext::Rarity(std::clamp(v.salvageRarity, 0, 4)), first = gametext::Rarity(usualSalvage.rarity); break;
     case kLevelRow: now = level(v.salvageLevel), first = level(usualSalvage.level), set = v.salvageLevel ? 0 : '='; break;
     }
@@ -867,13 +881,13 @@ void Explain(int row, const View& v, float x, float y, float w, float h)
     draw::Rect(left, at, width, 1, kRule);
     at += 22 - kGap;
     choices::ForEach(T(kAbout[row].help), [&](const choices::Part& p) {
-        if (p.mark == '~' && !v.hallsKnown) return; // an older server's Auto Loot has no such choice
+        if (p.mark == '~' && !thirdKnown) return;
         if (at + kGap + choices::Tall(p, width) > noteTop - 10) return; // no room left beside a warning: the remarks come last
         at += kGap;
         if (!p.mark) return paragraph(p.text.c_str(), kBody);
         const float top = at;
         const bool is = p.mark == set;
-        paragraph(p.mark == '-' ? T(Str::Off) : p.mark == '+' ? T(Str::On) : p.mark == '~' ? T(Str::ChestsOutside) : T(Str::AnyLevel), is ? kAccent : 0, kIndent);
+        paragraph(p.mark == '-' ? T(Str::Off) : p.mark == '+' ? T(Str::On) : p.mark == '~' ? T(third) : T(Str::AnyLevel), is ? kAccent : 0, kIndent);
         paragraph(p.text.c_str(), kBody, kIndent);
         if (is) draw::Rect(left, top + 2, 3, at - top - 8, kAccent);
     });
@@ -1044,8 +1058,24 @@ void DrawRows(const View& v, Changes& c, const float rootRect[4])
         case kBreakRow: onOff(g_panelRows[8], 8, v.smash, v.known); break;
         case kHarvestRow: onOff(g_panelRows[3], 3, v.harvestables, editable); break;
         case kBossesRow: onOff(g_panelRows[4], 4, v.bosses, editable && v.lists); break;
-        case kBasesRow: onOff(g_panelRows[5], 5, v.bases, editable && v.lists); break;
-        case kSalvageRow: onOff(g_panelRows[6], 6, v.salvage, v.known); break;
+        case kBasesRow: {
+            if (!v.similarKnown) { // a server before this choice
+                onOff(g_panelRows[5], 5, v.bases, editable && v.lists);
+                break;
+            }
+            const int which = v.bases ? 2 : v.similar ? 1 : 0, to3 = option(g_basesRow, 3, editable && v.lists, marked, which);
+            if (to3 != which) c.bases = to3;
+            break;
+        }
+        case kSalvageRow: {
+            if (!v.backpackKnown) { // a server before this choice
+                onOff(g_panelRows[6], 6, v.salvage, v.known);
+                break;
+            }
+            const int which = !v.salvage ? 0 : v.backpack ? 2 : 1, to3 = option(g_salvageRow, 3, v.known, marked, which);
+            if (to3 != which) c.salvage = to3;
+            break;
+        }
         case kRarityRow: {
             const int rarity = option(g_rarityRow, 5, v.known && v.salvage, marked, std::clamp(v.salvageRarity, 0, 4));
             if (rarity != v.salvageRarity) c.salvageRarity = rarity;
@@ -1233,7 +1263,7 @@ void DrawSalvaged(const SalvageRow* rows, int count)
     });
 }
 
-// "Not picked up", and below it each item: its picture, its name, and "You have 1283 · Limit 1000" at the right. Of a chest:
+// "Not autolooted", and below it each item: its picture, its name, and "You have 1283 · Limit 1000" at the right. Of a chest:
 // "Chest with a one-of-a-kind find" and "Quest Finds · Off".
 void DrawLeft(const LeftRow* rows, int count)
 {

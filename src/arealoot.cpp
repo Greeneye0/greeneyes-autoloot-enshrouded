@@ -53,7 +53,9 @@
 #include "plant_templates.h"
 #include "salvage.h"
 #include "scan.h"
+#include "similar_rule.h"
 #include "stuck_pickups.h"
+#include "why_rule.h"
 
 namespace arealoot {
 bool LocalPlayer(uint64_t& account); // below
@@ -418,6 +420,43 @@ std::atomic<float> g_near{left::kNear}; // "/loot salvage test near <meters>": t
 constexpr float g_near = left::kNear;
 #endif
 
+// Players with a corpse or a chest open who want to know why it isn't empty (why_rule.h), and the answers on their way.
+struct WhyAsked {
+    uint64_t account;
+    uint32_t entity;
+    ULONGLONG at;
+};
+struct WhySaid {
+    uint64_t account;
+    std::string line;
+    ULONGLONG at;
+};
+std::mutex g_whyLock;
+std::vector<WhyAsked> g_whyAsked;
+std::vector<WhySaid> g_whySaid;
+std::atomic<bool> g_anyWhyAsked{false}, g_anyWhySaid{false};
+
+void SayWhy(uint64_t account, const std::string& line)
+{
+    std::lock_guard<std::mutex> lock(g_whyLock);
+    std::erase_if(g_whySaid, [&](const WhySaid& s) { return s.account == account; });
+    if (g_whySaid.size() < 32) g_whySaid.push_back({account, line, GetTickCount64()});
+    g_anyWhySaid = true;
+}
+
+bool TakeWhy(uint64_t account, std::string& line)
+{
+    const ULONGLONG now = GetTickCount64();
+    std::lock_guard<std::mutex> lock(g_whyLock);
+    line.clear();
+    std::erase_if(g_whySaid, [&](WhySaid& s) {
+        if (s.account == account) return line = std::move(s.line), true;
+        return now - s.at > 10000;
+    });
+    g_anyWhySaid = !g_whySaid.empty();
+    return !line.empty();
+}
+
 void Note(uint64_t account, const left::Left& what)
 {
     const ULONGLONG now = GetTickCount64();
@@ -652,7 +691,16 @@ void LootCorpses(uint64_t* ctx, const std::shared_ptr<const Judge>& judge)
 // Harvest targets whose offer we accepted, with the offer id, until the loot is sent.
 struct Accepted { uint32_t target, offer, player; ULONGLONG at; };
 Accepted g_accepted[64];
+struct Ours { uint32_t target, offer; };
+Ours g_ours[1024]; // the last ones, looted or not: they tell a player's own harvest from Auto Loot's
+size_t g_oursNext = 0;
 std::mutex g_acceptedLock;
+
+bool OurOffer(uint32_t target, uint32_t offer)
+{
+    std::lock_guard<std::mutex> lock(g_acceptedLock);
+    return std::any_of(std::begin(g_ours), std::end(g_ours), [&](const Ours& o) { return o.target == target && o.offer == offer; });
+}
 
 // The player's targets still waiting for their loot (copied out of the lock).
 int AcceptedFor(uint32_t player, Accepted* out, int max)
@@ -685,6 +733,7 @@ void RememberAccepted(uint32_t target, uint32_t offer, uint32_t player)
         if (a.at < slot->at) slot = &a;
     }
     *slot = {target, offer, player, GetTickCount64()};
+    g_ours[g_oursNext++ % std::size(g_ours)] = {target, offer};
 }
 
 void ForgetAccepted(uint32_t target)
@@ -1884,6 +1933,67 @@ void LookAtChests(uint64_t* ctx)
 }
 #endif
 
+// Two steps, as pressing E: accept the offer (the game then stores the accepted id
+// and opens the next one), and loot with the id the game accepted. Both in one tick,
+// the loot carried an id not yet accepted and was rejected. Accepted offers are checked every
+// tick, so the loot follows on the tick after the game accepts. False: no more events now.
+bool LootAccepted(uint64_t* ctx, uint32_t player)
+{
+    Accepted waiting[64];
+    for(int n=AcceptedFor(player,waiting,64),k=0;k<n;++k){
+        uint32_t target=waiting[k].target;
+        auto offer=Component(ctx,target,kInteractionRuntime);
+        if(!offer || U32(offer+A.offerAccepted)!=waiting[k].offer)continue;
+        if(AlreadyTaken(ctx,target)){ForgetAccepted(target);continue;}
+        // What the scene hides in it (a quest's item, a collectible) is only put there once the offer is accepted, as with
+        // corpses: looted at once, it would still be empty, and the quest's step would not count.
+        if(GetTickCount64()-waiting[k].at<kSearchSettleMs && Component(ctx,target,Id("keen::ecs::RandomLoot")))continue;
+        if(BreaksOpen(ctx,target)){
+            // As the player's own Harvest of it does (interaction_toggle_new 2ab2d0 answers it, once per event).
+            if(!NewEvent(ctx,kToggleInteractionEvent,A.toggle,player,target,waiting[k].offer))return false;
+            LogLoot(ctx,"break open",target,0);
+            uint8_t nest[16];
+            if(TemplateGuid(ctx,target,nest))RememberBroken(player,Gather(nest),PlaceOf(ctx,target));
+            ForgetAccepted(target);
+            continue;
+        }
+        if(!LootEvent(ctx,player,target,waiting[k].offer,false))return false;
+        LogLoot(ctx,"harvest",target,0);
+        ForgetAccepted(target);
+    }
+    return true;
+}
+
+// Everything with a prompt within r meters of a place, as rows of entity and squared distance. False: the search faulted.
+bool OffersAround(uint64_t* ctx, QueryList& list, float x, float y, float z, float r, ULONGLONG now)
+{
+    alignas(16) float box[8]={x-r,y-r,z-r,0,x+r,y+r,z+r,0};
+    g_spatialQuery(reinterpret_cast<void*>(ctx[0]),&list,reinterpret_cast<void*>(ctx[A.ctxIndex]),box,kInteractionRuntime,0);
+    if(BackupWalk(ctx,list,x,y,z,r,now))return true;
+    g_harvestFaulted=true;
+    Log("arealoot: harvest scan faulted, harvestables and chests switched off");
+    return false;
+}
+
+// A plant that may be harvested: asks the game for it if the player's list and limits want it.
+enum class Asked { Unwanted, Waiting, Now, Failed };
+Asked AskForPlant(uint64_t* ctx, const Judge& judge, uint32_t player, uint32_t target, const uint8_t* offer, const uint8_t* guid, float distanceSquared)
+{
+    // A mushroom is a loose item with a Pick prompt: the item itself, not a yield.
+    const uint32_t loose=LooseItem(ctx,target);
+    if(!(loose?judge.Takes(loose,LoosePiece(ctx,target,loose)):YieldWanted(guid,judge)) || AlreadyTaken(ctx,target))return Asked::Unwanted;
+    if(!judge.how.on[filters::kFinds] && IsFind(ctx,target)){
+        NoteTemplate(guid,target,sqrtf(distanceSquared),"quest or unique find, left to the player");
+        return Asked::Unwanted;
+    }
+    if(AcceptedByUs(target) || !Due(target,0,judge.bag?judge.bag->sum:0))return Asked::Waiting;
+    const uint32_t offerId=U32(offer+A.offerId);
+    // Accepted by the player: the loot is only handed over to whoever accepted (the offer remembers who).
+    if(!NewEvent(ctx,kAcceptOfferedInteractionEvent,A.accept,player,target,offerId))return Asked::Failed;
+    RememberAccepted(target,offerId,player);
+    return Asked::Now;
+}
+
 // What gives something when used: plants to gather, chests to open.
 void LootInteractions(uint64_t* ctx, const std::shared_ptr<const Judge>& judged) {
     const Judge& judge = *judged;
@@ -1896,47 +2006,15 @@ void LootInteractions(uint64_t* ctx, const std::shared_ptr<const Judge>& judged)
     if (!world || !pos || !writer) return;
     uint32_t player=0; g_entityIdOf(world,&player);
     if (!player || player>=1024 || !ServerWorld(ctx)) return;
-    // Two steps, as pressing E: accept the offer (the game then stores the accepted id
-    // and opens the next one), and loot with the id the game accepted. Both in one tick,
-    // the loot carried an id not yet accepted and was rejected. Accepted offers are checked every
-    // tick, so the loot follows on the tick after the game accepts.
-    Accepted waiting[64];
-    for(int n=AcceptedFor(player,waiting,64),k=0;k<n;++k){
-        uint32_t target=waiting[k].target;
-        auto offer=Component(ctx,target,kInteractionRuntime);
-        if(!offer || U32(offer+A.offerAccepted)!=waiting[k].offer)continue;
-        if(AlreadyTaken(ctx,target)){ForgetAccepted(target);continue;}
-        // What the scene hides in it (a quest's item, a collectible) is only put there once the offer is accepted, as with
-        // corpses: looted at once, it would still be empty, and the quest's step would not count.
-        if(GetTickCount64()-waiting[k].at<kSearchSettleMs && Component(ctx,target,Id("keen::ecs::RandomLoot")))continue;
-        if(BreaksOpen(ctx,target)){
-            // As the player's own Harvest of it does (interaction_toggle_new 2ab2d0 answers it, once per event).
-            if(!NewEvent(ctx,kToggleInteractionEvent,A.toggle,player,target,waiting[k].offer))return;
-            LogLoot(ctx,"break open",target,0);
-            uint8_t nest[16];
-            if(TemplateGuid(ctx,target,nest))RememberBroken(player,Gather(nest),PlaceOf(ctx,target));
-            ForgetAccepted(target);
-            continue;
-        }
-        if(!LootEvent(ctx,player,target,waiting[k].offer,false))return;
-        LogLoot(ctx,"harvest",target,0);
-        ForgetAccepted(target);
-    }
+    if(!LootAccepted(ctx,player))return;
     if(InAction(ctx,player))return; // held until the action (a swing) ends
     // One scan for new offers per player per 250ms, including across the host's prediction passes.
     static thread_local ULONGLONG next[1024]{};
     auto now=GetTickCount64(); if(now<next[player])return; next[player]=now+250;
-    float x=pos[0]*2.3283064e-10f,y=pos[1]*2.3283064e-10f,z=pos[2]*2.3283064e-10f;
     const float r=judge.how.Meters();
-    alignas(16) float box[8]={x-r,y-r,z-r,0,x+r,y+r,z+r,0};
     static thread_local uint8_t entries[2048*16];
     QueryList list{entries,0,2048,nullptr,0};
-    g_spatialQuery(world,&list,reinterpret_cast<void*>(ctx[A.ctxIndex]),box,kInteractionRuntime,0);
-    if(!BackupWalk(ctx,list,x,y,z,r,now)){
-        g_harvestFaulted=true;
-        Log("arealoot: harvest scan faulted, harvestables and chests switched off");
-        return;
-    }
+    if(!OffersAround(ctx,list,pos[0]*2.3283064e-10f,pos[1]*2.3283064e-10f,pos[2]*2.3283064e-10f,r,now))return;
     unsigned sent=0;
     for(uint64_t i=0;i<list.count && i<list.capacity && sent<16;++i){
         auto row=entries+i*16;
@@ -1979,19 +2057,151 @@ void LootInteractions(uint64_t* ctx, const std::shared_ptr<const Judge>& judged)
         }
         NoteTemplate(guid,target,sqrtf(distanceSquared),what,static_cast<uint8_t>(growth));
         if(growth==Growth::Growing)continue;
-        // A mushroom is a loose item with a Pick prompt: the item itself, not a yield.
-        const uint32_t loose=LooseItem(ctx,target);
-        if(!(loose?judge.Takes(loose,LoosePiece(ctx,target,loose)):YieldWanted(guid,judge)) || AlreadyTaken(ctx,target))continue;
-        if(!judge.how.on[filters::kFinds] && IsFind(ctx,target)){
-            NoteTemplate(guid,target,sqrtf(distanceSquared),"quest or unique find, left to the player");
+        const Asked asked=AskForPlant(ctx,judge,player,target,offer,guid,distanceSquared);
+        if(asked==Asked::Failed)return;
+        sent+=asked==Asked::Now;
+    }
+}
+
+// --- harvest similar ---------------------------------------------------------------------------
+//
+// Inside bases Auto Loot is off, but for one thing: what the player harvests there by hand, it harvests all of (similar_rule.h).
+struct Hand { // what a player's own hands do in bases
+    const void* world = nullptr;
+    ULONGLONG at = 0; // of the last look
+    similar::Watch seen;
+    std::vector<similar::Request> requests;
+};
+std::mutex g_handLock;
+std::map<uint32_t, Hand> g_hands; // by player entity
+
+// What plant it is. False: none, or one that still grows. Beehives, growths in the Shroud, bait and the many other things to
+// collect are no plants.
+bool PlantAt(uint64_t* ctx, uint32_t entity, uint32_t verb, similar::Kind& k)
+{
+    if (verb != kHarvestVerb && verb != kPickVerb && verb != kCollectVerb && verb != kTearOutVerb) return false;
+    if (!TemplateGuid(ctx, entity, k.guid)) return false;
+    char what[260];
+    const Growth growth = GrowthOf(ctx, entity, k.guid, what, sizeof(what));
+    if (growth == Growth::Growing) return false;
+    k.wild = growth == Growth::Wild;
+    k.loose = LooseItem(ctx, entity);
+    if (k.wild && (Component(ctx, entity, Id("keen::ecs::InteractionToggle")) || (verb == kTearOutVerb && !DriedUp(k.guid)) ||
+                   (verb == kCollectVerb && (k.loose || !WildOrRipe(k.guid))))) return false;
+    if (const GatherTemplate* known = Gather(k.guid)) k.yields = kGatherYields + known->first, k.count = known->yields;
+    return true;
+}
+
+#ifdef AL_DEV
+std::atomic<int> g_testZone{0}; // "/loot salvage test zone <meters>": this far around the bases counts as base, and as within the hands' reach
+bool InsideAt(const stock::Bases& bases, const int64_t* at)
+{
+    if (!at) return false;
+    const float p[3] = {at[0] * 2.3283064e-10f, at[1] * 2.3283064e-10f, at[2] * 2.3283064e-10f}, wider = static_cast<float>(g_testZone.load());
+    if (!wider) return bases.Inside(p[0], p[1], p[2]);
+    return std::any_of(bases.zones.begin(), bases.zones.end(), [&](const stock::Bases::Zone& b) {
+        for (int i = 0; i < 3; ++i)
+            if (p[i] < b.lo[i] - wider || p[i] > b.hi[i] + wider) return false;
+        return true;
+    });
+}
+float WatchReach() { return g_testZone.load() ? static_cast<float>(g_testZone.load()) : similar::kReach; }
+#else
+bool InsideAt(const stock::Bases& bases, const int64_t* at) { return at && bases.Inside(at[0] * 2.3283064e-10f, at[1] * 2.3283064e-10f, at[2] * 2.3283064e-10f); }
+constexpr float WatchReach() { return similar::kReach; }
+#endif
+
+// Asks for those like it around the place. How many are still there to be harvested, -1 if that can't be said.
+int HarvestLike(uint64_t* ctx, const Judge& judge, const stock::Bases& bases, uint32_t player, const similar::Request& wanted, ULONGLONG now)
+{
+    static thread_local uint8_t entries[2048 * 16];
+    QueryList list{entries, 0, 2048, nullptr, 0};
+    const float r = judge.how.Meters();
+    if (!OffersAround(ctx, list, wanted.at[0], wanted.at[1], wanted.at[2], r, now)) return -1;
+    int there = 0, sent = 0;
+    for (uint64_t i = 0; i < list.count && i < list.capacity && sent < 16; ++i) {
+        uint32_t target;
+        memcpy(&target, entries + i * 16, 4);
+        const uint8_t* offer = target && target != player ? Component(ctx, target, kInteractionRuntime) : nullptr;
+        const int64_t* at = offer && Offered(offer) ? PlaceOf(ctx, target) : nullptr;
+        if (!at || !InsideAt(bases, at)) continue;
+        float distanceSquared = 0;
+        for (int k = 0; k < 3; ++k) {
+            const float d = at[k] * 2.3283064e-10f - wanted.at[k];
+            distanceSquared += d * d;
+        }
+        similar::Kind kind;
+        if (distanceSquared > r * r || !PlantAt(ctx, target, VerbOf(offer), kind) || !similar::Same(kind, wanted.kind)) continue;
+        const Asked asked = AskForPlant(ctx, judge, player, target, offer, kind.guid, distanceSquared);
+        if (asked == Asked::Failed) return -1;
+        there += asked != Asked::Unwanted;
+        sent += asked == Asked::Now;
+    }
+    return there;
+}
+
+void HarvestSimilar(uint64_t* ctx, uint32_t player, uint64_t account, bool busy)
+{
+    const auto* pos = reinterpret_cast<const int64_t*>(ctx[A.ctxPosition]);
+    const auto bases = stock::AllBases();
+    if (!ctx[0] || !ctx[A.ctxWriter] || !pos || !bases || !player || player >= 1024 || !ServerWorld(ctx) || g_harvestFaulted.load()) return;
+    const float me[3] = {pos[0] * 2.3283064e-10f, pos[1] * 2.3283064e-10f, pos[2] * 2.3283064e-10f};
+    const ULONGLONG now = GetTickCount64();
+    std::lock_guard<std::mutex> lock(g_handLock);
+    std::erase_if(g_hands, [&](const auto& h) { return now - h.second.at > 5000; }); // (who left, or left the world)
+    Hand& hand = g_hands[player];
+    if (hand.world != reinterpret_cast<const void*>(ctx[0])) hand = Hand{};
+    if (now - hand.at > 1000) hand.seen.Forget(); // it was off meanwhile
+    hand.world = reinterpret_cast<const void*>(ctx[0]), hand.at = now;
+
+    // Every tick: a mushroom may be gone on the next one.
+    if (std::any_of(bases->zones.begin(), bases->zones.end(), [&](const stock::Bases::Zone& b) {
+            for (int i = 0; i < 3; ++i)
+                if (me[i] < b.lo[i] - similar::kReach || me[i] > b.hi[i] + similar::kReach) return false;
+            return !b.abandoned;
+        })) {
+        const float r = WatchReach();
+        alignas(16) float box[8] = {me[0] - r, me[1] - r, me[2] - r, 0, me[0] + r, me[1] + r, me[2] + r, 0};
+        static thread_local uint8_t entries[2048 * 16];
+        QueryList list{entries, 0, 2048, nullptr, 0};
+        g_spatialQuery(reinterpret_cast<void*>(ctx[0]), &list, reinterpret_cast<void*>(ctx[A.ctxIndex]), box, kInteractionRuntime, 0);
+        for (uint64_t i = 0; i < list.count && i < list.capacity; ++i) {
+            uint32_t target;
+            memcpy(&target, entries + i * 16, 4);
+            const uint8_t* offer = target ? Component(ctx, target, kInteractionRuntime) : nullptr;
+            if (!offer) continue;
+            const uint32_t accepted = U32(offer + A.offerAccepted);
+            if (!hand.seen.See(target, accepted) || U32(offer + A.offerAcceptedBy) != player || OurOffer(target, accepted)) continue;
+            similar::Request r1;
+            if (!PlantAt(ctx, target, VerbOf(offer), r1.kind) || !InsideAt(*bases, PlaceOf(ctx, target))) continue;
+            r1.first = target, r1.asked = now;
+            memcpy(r1.at, me, sizeof(r1.at));
+            similar::Add(hand.requests, r1);
+            LogLoot(ctx, "harvested by hand:", target, 0);
+        }
+        hand.seen.Done();
+    } else {
+        hand.seen.Forget();
+    }
+
+    if (!LootAccepted(ctx, player) || hand.requests.empty() || busy || InAction(ctx, player)) return;
+    static thread_local ULONGLONG next[1024]{};
+    if (now < next[player]) return;
+    next[player] = now + 250;
+    for (size_t i = 0; i < hand.requests.size();) {
+        similar::Request& r = hand.requests[i];
+        const uint8_t* offer = Component(ctx, r.first, kInteractionRuntime);
+        const similar::Step step = similar::Next(r, !offer || !Offered(offer) || AlreadyTaken(ctx, r.first), now);
+        if (step == similar::Step::Wait) {
+            ++i;
             continue;
         }
-        if(AcceptedByUs(target) || !Due(target,0,judge.bag?judge.bag->sum:0))continue;
-        const uint32_t offerId=U32(offer+A.offerId);
-        // Accepted by the player: the loot is only handed over to whoever accepted (the offer remembers who).
-        if(!NewEvent(ctx,kAcceptOfferedInteractionEvent,A.accept,player,target,offerId))return;
-        RememberAccepted(target,offerId,player);
-        ++sent;
+        if (step == similar::Step::Work) {
+            const auto judge = lists::JudgeFor(ctx, account, player);
+            Accepted waiting[1];
+            if (HarvestLike(ctx, *judge, *bases, player, r, now) || AcceptedFor(player, waiting, 1)) return;
+        }
+        hand.requests.erase(hand.requests.begin() + i); // all done, or it took too long
     }
 }
 
@@ -2318,7 +2528,7 @@ void ChatReceiveHook(void* server)
     }
     g_originalReceive(server);
     greeneye::Lease lease;
-    if (lease && (salvage::AnyDone() || g_anyLeft.load()))
+    if (lease && (salvage::AnyDone() || g_anyLeft.load() || g_anyWhySaid.load()))
         TellNews(static_cast<uint8_t*>(server));
 }
 
@@ -2355,6 +2565,7 @@ void TellNews(uint8_t* server)
             const std::string line = left::Line(stays, n);
             chat::Tell(server, handle, account, line.c_str(), line.size());
         }
+        if (std::string line; g_anyWhySaid.load() && TakeWhy(account, line)) chat::Tell(server, handle, account, line.c_str(), line.size());
     }
 }
 
@@ -2512,6 +2723,212 @@ void Extras(uint64_t* ctx, const std::shared_ptr<const Judge>* judge)
         g_extrasFaulted = true;
         Log("arealoot: extended looting faulted (0x%08X%s), switched off for this session", GetExceptionCode(), g_faultWhere);
     }
+}
+
+#ifdef AL_DEV
+// "/loot salvage test similar <meters>": the plants in bases around, by what counts as the same, taking none.
+// "/loot salvage test hand <entity>": what pressing E at it does, without a note that it was Auto Loot's.
+std::atomic<int> g_lookAtSimilar{0};
+// "/loot salvage test open <entity>": the same at a chest, but what is in it stays there.
+std::atomic<uint32_t> g_testHand{0};
+std::atomic<bool> g_testOpen{false};
+void LookAtSimilar(uint64_t* ctx)
+{
+    const auto* pos = reinterpret_cast<const int64_t*>(ctx[A.ctxPosition]);
+    const auto bases = stock::AllBases();
+    uint32_t player = 0;
+    g_entityIdOf(reinterpret_cast<void*>(ctx[0]), &player);
+    if (!pos || !bases || !player || !ServerWorld(ctx)) return;
+    if (const uint32_t e = g_testHand.load()) {
+        static uint32_t offerId = 0;
+        static ULONGLONG at = 0;
+        const uint8_t* offer = Component(ctx, e, kInteractionRuntime);
+        const ULONGLONG now = GetTickCount64();
+        if (!offer || (offerId && now - at > 3000)) Log("similar test: e%u %s", e, offer ? "was not accepted" : "is gone"), offerId = 0, g_testHand = 0;
+        else if (!offerId) {
+            offerId = U32(offer + A.offerId), at = now;
+            NewEvent(ctx, kAcceptOfferedInteractionEvent, A.accept, player, e, offerId);
+            Log("similar test: player %u presses E at e%u, offer %u", player, e, offerId);
+        } else if (U32(offer + A.offerAccepted) == offerId && now - at > 700) { // (the game's own takes as long as the gesture)
+            if (!g_testOpen.load()) LootEvent(ctx, player, e, offerId, false);
+            Log("similar test: accepted by %u, %s", U32(offer + A.offerAcceptedBy), g_testOpen.load() ? "opened" : "looted");
+            offerId = 0, g_testHand = 0;
+        }
+    }
+    const int r = g_lookAtSimilar.exchange(0);
+    if (!r) return;
+    const float me[3] = {pos[0] * 2.3283064e-10f, pos[1] * 2.3283064e-10f, pos[2] * 2.3283064e-10f};
+    static uint8_t entries[4096 * 16];
+    QueryList list{entries, 0, 4096, nullptr, 0};
+    const auto start = std::chrono::steady_clock::now();
+    if (!WalkOffers(ctx, list, me[0], me[1], me[2], static_cast<float>(r))) return Log("similar test: the walk faulted");
+    struct Group { similar::Kind kind; std::string name, ids; int n = 0; };
+    std::vector<Group> groups;
+    int inBases = 0, plants = 0;
+    for (uint64_t i = 0; i < list.count; ++i) {
+        uint32_t e;
+        float d2;
+        memcpy(&e, entries + i * 16, 4), memcpy(&d2, entries + i * 16 + 4, 4);
+        const uint8_t* offer = Component(ctx, e, kInteractionRuntime);
+        if (!offer || !Offered(offer) || !InsideAt(*bases, PlaceOf(ctx, e))) continue;
+        ++inBases;
+        similar::Kind kind;
+        if (!PlantAt(ctx, e, VerbOf(offer), kind)) continue;
+        ++plants;
+        auto g = std::find_if(groups.begin(), groups.end(), [&](const Group& x) { return similar::Same(x.kind, kind); });
+        if (g == groups.end()) {
+            char name[160] = "?";
+            TemplateName(ctx, e, name, sizeof(name));
+            groups.push_back({kind, name, {}, 0});
+            g = groups.end() - 1;
+        }
+        if (++g->n <= 40) g->ids += " e" + std::to_string(e) + "@" + std::to_string(sqrtf(d2)).substr(0, 4) + "m";
+    }
+    Log("similar test: %d zones, in one now: %d; %d things with a prompt in bases within %d m, %d of them plants to harvest, %zu kinds (%lld us)", static_cast<int>(bases->zones.size()),
+        InBase(ctx), inBases, r, plants, groups.size(), static_cast<long long>(std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now() - start).count()));
+    for (const Group& g : groups) Log("similar test: %3d x item %u, %s%s:%s", g.n, g.kind.loose ? g.kind.loose : g.kind.count ? g.kind.yields[0] : 0, g.name.c_str(), g.kind.wild ? " (wild)" : "", g.ids.c_str());
+}
+#endif
+
+void HarvestSimilarGuarded(uint64_t* ctx, uint32_t player, uint64_t account, bool busy)
+{
+    __try {
+        HarvestSimilar(ctx, player, account, busy);
+    } __except (FaultWhere(GetExceptionInformation())) {
+        g_extrasFaulted = true;
+        Log("arealoot: harvesting similar plants faulted (0x%08X%s), extended looting is off for this session", GetExceptionCode(), g_faultWhere);
+    }
+}
+
+// ---- why something stays where it is ----
+
+// How often taking what is in there now was tried.
+int TriesAt(uint32_t entity, uint32_t contents)
+{
+    std::lock_guard<std::mutex> lock(g_attemptLock);
+    for (const Attempt& a : g_attempts)
+        if (a.entity == entity) return a.contents == contents ? a.tries : 0;
+    return 0;
+}
+
+#ifdef AL_DEV
+std::atomic<uint32_t> g_testWhy{0};
+std::atomic<bool> g_testWhyBoss{false};
+#endif
+
+// The answer to a player's question about what they have open. Asked again in the next pass while the bases are not counted.
+void AnswerWhy(uint64_t* ctx, uint32_t player, uint64_t account, bool visitor)
+{
+    const ULONGLONG now = GetTickCount64();
+    uint32_t entity = 0;
+    {
+        std::lock_guard<std::mutex> lock(g_whyLock);
+        std::erase_if(g_whyAsked, [&](const WhyAsked& a) { return now - a.at > 5000; });
+        for (const WhyAsked& a : g_whyAsked)
+            if (a.account == account) entity = a.entity;
+        g_anyWhyAsked = !g_whyAsked.empty();
+    }
+    if (!entity) return;
+    const auto judge = lists::JudgeFor(ctx, account, player);
+    if (A.limits && (!judge->bag || !judge->bases)) return;
+    {
+        std::lock_guard<std::mutex> lock(g_whyLock);
+        std::erase_if(g_whyAsked, [&](const WhyAsked& a) { return a.account == account; });
+        g_anyWhyAsked = !g_whyAsked.empty();
+    }
+#ifdef AL_DEV
+    if (entity == g_testWhy.load() && entity < 1024 && judge->bag) { // the player's own backpack, looked at as if it lay in a corpse
+        why::Place place;
+        place.off = OptedOut(account), place.visitor = visitor, place.corpse = true, place.boss = g_testWhyBoss.load();
+        std::vector<why::Said> said;
+        if (const why::Reason all = why::OfPlace(place, judge->how); all != why::Reason::None) said.push_back({0, all});
+        else
+            for (const auto& [item, count] : judge->bag->items) {
+                const int kind = itemdb::Kind(item);
+                said.push_back(why::OfItem(*judge->rules, item, kind, kind == filters::kMoney, judge->Have(item), judge->limit, {}));
+            }
+        const std::string line = why::Line(entity, said);
+        Log("why: test: %s", line.c_str());
+        SayWhy(account, line);
+        return;
+    }
+#endif
+    Stacks stacks;
+    if (!ReadStacks(ctx, entity, stacks)) {
+        Log("why: account %llX has e%u open, which holds nothing here", static_cast<unsigned long long>(account), entity);
+        return;
+    }
+    why::Place place;
+    place.off = OptedOut(account), place.visitor = visitor;
+    place.corpse = Component(ctx, entity, Id("keen::ecs::DestroyOnLoot")) != nullptr;
+    place.chest = !place.corpse && WorldChest(ctx, entity);
+    // what this game version or a fault keeps from working is in the log, not a choice of the player's
+    if (g_extrasFaulted || !A.act || (place.chest && (!A.chests || g_harvestFaulted.load()))) return;
+    place.boss = place.corpse && BossCorpse(ctx, entity);
+    place.halls = place.chest && InHollowHalls(ctx, entity);
+    if (place.chest) place.find = FindAt(ctx, entity);
+    place.inBase = InBaseLeftAlone(ctx, *judge, entity) || (!judge->how.on[filters::kBases] && InBase(ctx));
+    place.tries = TriesAt(entity, stacks.sum);
+    if (const int64_t *at = PlaceOf(ctx, entity), *me = reinterpret_cast<const int64_t*>(ctx[A.ctxPosition]); at && me) {
+        float sum = 0;
+        for (int i = 0; i < 3; ++i) {
+            const float d = (at[i] - me[i]) * 2.3283064e-10f;
+            sum += d * d;
+        }
+        place.away = sqrtf(sum);
+    }
+    std::vector<why::Said> said;
+    if (const why::Reason all = why::OfPlace(place, judge->how); all != why::Reason::None) {
+        said.push_back({0, all});
+    } else {
+        const uint16_t stateType = place.corpse && LostBackpack(ctx, entity) ? uint16_t(0xffff) : TypeIndex(ctx, Id("keen::ecs::ItemState"));
+        for (int k = 0; k < kStacks; ++k) {
+            const uint32_t item = stacks.id[k];
+            if (!item) continue;
+            const int kind = itemdb::Kind(item);
+            const auto piece = PieceOf(reinterpret_cast<void*>(ctx[0]), stateType, item, stacks.piece[k]);
+            said.push_back(why::InPlace(why::OfItem(*judge->rules, item, kind, kind == filters::kMoney, judge->Have(item), judge->limit, piece), place, judge->how));
+        }
+    }
+    const std::string line = why::Line(entity, said);
+    static std::mutex logged;
+    static std::string last;
+    if (std::lock_guard<std::mutex> lock(logged); line != last) {
+        last = line;
+        Log("why: account %llX has e%u open, %.1f m away, tried %d times:%s", static_cast<unsigned long long>(account), entity, place.away, place.tries,
+            line.c_str() + std::min(line.size(), line.find(' ', why::kLine.size())));
+    }
+    SayWhy(account, line);
+}
+
+void AnswerWhyGuarded(uint64_t* ctx, uint32_t player, uint64_t account, bool visitor)
+{
+    static std::atomic<bool> faulted{false};
+    if (faulted.load()) return;
+    __try {
+        AnswerWhy(ctx, player, account, visitor);
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        faulted = true;
+        Log("why: looking at what a player has open faulted; no reasons are given in this session");
+    }
+}
+
+// "why <entity>", from the player's own game. False: another command.
+bool AskWhy(std::string_view args, uint64_t account)
+{
+    args = filters::Store::Trim(args);
+    uint64_t entity = 0;
+    if (!args.starts_with(why::kAsk) || !filters::detail::Number(args.substr(why::kAsk.size()), 0xffffffffu, entity) || !entity) return false;
+    if (!account) return true;
+    if (!g_on) {
+        SayWhy(account, why::Line(static_cast<uint32_t>(entity), {{0, why::Reason::ServerOff}}));
+        return true;
+    }
+    std::lock_guard<std::mutex> lock(g_whyLock);
+    std::erase_if(g_whyAsked, [&](const WhyAsked& a) { return a.account == account; });
+    if (g_whyAsked.size() < 32) g_whyAsked.push_back({account, static_cast<uint32_t>(entity), GetTickCount64()});
+    g_anyWhyAsked = true;
+    return true;
 }
 
 float* g_values = nullptr;   // our constants, within +-2 GiB of the game code
@@ -2698,6 +3115,7 @@ void SystemBody(uint64_t* ctx, char collecting)
     if (hosted && g_collectTest.stand) elsewhere.slot = &ctx[A.ctxPosition], elsewhere.old = ctx[A.ctxPosition], ctx[A.ctxPosition] = reinterpret_cast<uint64_t>(g_collectTest.place), g_sightTest = GetCurrentThreadId();
     if (hosted && g_lookAtCrops.load()) LookAtCrops(ctx);
     if (hosted) LookAtChests(ctx), LookAtReach(ctx), LookAtFinds(ctx);
+    if (hosted && (g_lookAtSimilar.load() || g_testHand.load())) LookAtSimilar(ctx);
 #endif
     lists::Watch();
     uint32_t player = 0;
@@ -2722,8 +3140,10 @@ void SystemBody(uint64_t* ctx, char collecting)
 #endif
     const bool counting = hosted && stock::Counting(reinterpret_cast<const void*>(ctx[0]));
     const bool busy = Paused(account) || counting;
+    if (hosted && account && g_anyWhyAsked.load() && !counting && ServerWorld(ctx)) AnswerWhyGuarded(ctx, player, account, A.permissions && !(may & A.playerMayEdit));
     const bool wants = !off && !busy && (how.on[filters::kBases] || !InBase(ctx));
     if (hosted) salvage::Tick(ctx, player, account, off ? salvage::Turn::Never : busy ? salvage::Turn::Wait : salvage::Turn::Now, *rules);
+    if (hosted && account && !off && !how.on[filters::kBases] && how.on[filters::kSimilar] && A.act && !g_extrasFaulted) HarvestSimilarGuarded(ctx, player, account, busy);
     if (!wants || !(how.on[filters::kLoose] || how.on[filters::kCorpses] || how.on[filters::kHarvestables] || how.on[filters::kChests] || how.on[filters::kBreak])) {
         // The game's own auto-collect goes on without Auto Loot; the player's list and limits hold for it all the same.
         const auto alone = off ? collect::Alone::AsEver : collect::WhileWaiting(asked, how.on[filters::kLoose], counting);
@@ -2949,7 +3369,7 @@ struct Settings {
     filters::Looting usual;
 };
 Settings g_settings;
-constexpr const char* kIniKeys[filters::kWays] = {"items", "corpses", "harvestables", "bosses", "bases", "chests", "smashing", "hallchests", "questfinds"}; // as filters::Way
+constexpr const char* kIniKeys[filters::kWays] = {"items", "corpses", "harvestables", "bosses", "bases", "chests", "smashing", "hallchests", "questfinds", "harvestsimilar"}; // as filters::Way
 char g_iniPath[MAX_PATH];
 
 // autoloot.ini in the data folder: next to the exe standalone, greeneye\auto-loot\ under the
@@ -3057,6 +3477,7 @@ std::string Describe(uint64_t sender)
               how.on[filters::kLoose] && !g_settings.instant ? " (pulled in)" : "");
     std::string s = std::string(buf) + " Harvestables " + on(filters::kHarvestables) + ". Inside bases " + on(filters::kBases) + ". Bosses " +
                     on(filters::kBosses) + (A.chests ? std::string(". Chests ") + on(filters::kChests) + ". Hall chests " + on(filters::kHalls) : std::string()) + ". Quest finds " + on(filters::kFinds) +
+                    (A.act ? std::string(". Harvest similar ") + on(filters::kSimilar) : std::string()) +
                     (A.breaking ? std::string(". Smashing ") + on(filters::kBreak) : std::string()) + ". Limit " + limit(filters::kDefaultLimit) + ".";
     s += OptedOut(sender) ? " Yours: off." : " Yours: on.";
     if (own->limit != filters::kUnset) s += " Your limit: " + limit(own->limit) + ".";
@@ -3064,12 +3485,13 @@ std::string Describe(uint64_t sender)
         const filters::Salvage mine = own->salvage;
         s += std::string(" Salvage: ") + (mine.on ? "on" : "off") + ", up to " + filters::kRarityNames[mine.rarity] + ", " +
              (mine.level == filters::Salvage::kAnyLevel ? std::string("any level") : "level " + std::to_string(mine.level)) + ".";
+        if (A.salvageBackpack) s += std::string(" Salvage backpack: ") + (mine.backpack ? "on." : "off.");
     }
     if (A.items) s += " Lowest gear level: " + (own->gearLevel ? std::to_string(own->gearLevel) : std::string("any")) + ".";
     return s;
 }
 
-// "/loot salvage on | off | <rarity> [level] | level <number>|any", for the player alone. False: not understood.
+// "/loot salvage on | off | <rarity> [level] | level <number>|any | backpack on|off", for the player alone. False: not understood.
 bool SetSalvage(uint64_t sender, std::string b, std::string c)
 {
     auto lower = [](std::string& s) { for (char& ch : s) ch = static_cast<char>(tolower(static_cast<unsigned char>(ch))); };
@@ -3079,6 +3501,11 @@ bool SetSalvage(uint64_t sender, std::string b, std::string c)
     if (b == "on" || b == "off") {
         if (!c.empty()) return false;
         lists::Set(sender, b == "on" ? "S+" : "S-");
+        return true;
+    }
+    if (b == "backpack" && A.salvageBackpack) {
+        if (c != "on" && c != "off") return false;
+        lists::Set(sender, c == "on" ? "SB+" : "SB-");
         return true;
     }
     if (filters::ParseRarity(b, rarity)) tokens = "SR" + std::to_string(rarity);
@@ -3101,7 +3528,7 @@ std::string Command(const char* args, uint64_t sender)
         return Describe(sender);
     if (!_stricmp(a, "help"))
         return "[Auto Loot] Your own settings: /loot on|off, /loot <1-50> (radius), /loot items on|off, /loot corpses on|off, /loot harvestables on|off, "
-               "/loot chests on|off, /loot halls on|off (their chests), /loot quest on|off (quest and unique finds), /loot smash on|off, /loot bosses on|off, /loot bases on|off, /loot limit <number>|none, /loot salvage on|off, /loot salvage <rarity> <level>, /loot gear <level>|any. "
+               "/loot chests on|off, /loot halls on|off (their chests), /loot quest on|off (quest and unique finds), /loot smash on|off, /loot bosses on|off, /loot bases on|off|similar (similar: harvest a crop by hand, and all of its kind around you are harvested), /loot limit <number>|none, /loot salvage on|off, /loot salvage <rarity> <level>, /loot salvage backpack on|off (all gear in it, not just looted), /loot gear <level>|any. "
                "Your item list: Shift+L.";
     if (!sender)
         return "[Auto Loot] could not tell who you are; try again in a moment.";
@@ -3126,6 +3553,21 @@ std::string Command(const char* args, uint64_t sender)
                 const int r = atoi(strstr(args, c) + strlen(c));
                 g_lookAtCrops = r > 0 && r <= 1000 ? r : 100;
                 return "[Auto Loot] looking at the crops; see autoloot.log";
+            }
+            if (!_stricmp(c, "similar")) {
+                const int r = atoi(strstr(args, c) + strlen(c));
+                g_lookAtSimilar = r > 0 && r <= 1000 ? r : 50;
+                return "[Auto Loot] looking at the plants in bases; see autoloot.log";
+            }
+            if (!_stricmp(c, "zone")) {
+                const int r = atoi(strstr(args, c) + strlen(c));
+                g_testZone = r > 0 && r <= 100 ? r : 0;
+                return "[Auto Loot] test zone";
+            }
+            if (!_stricmp(c, "hand") || !_stricmp(c, "open")) {
+                g_testOpen = !_stricmp(c, "open");
+                g_testHand = static_cast<uint32_t>(strtoul(strstr(args, c) + strlen(c), nullptr, 10));
+                return "[Auto Loot] test hand";
             }
             if (!_stricmp(c, "nest")) { // "salvage test nest <x> <y> <z>"
                 if (sscanf_s(strstr(args, c) + strlen(c), "%f %f %f", &g_testNest[0], &g_testNest[1], &g_testNest[2]) == 3) g_testNestSet = true;
@@ -3170,7 +3612,7 @@ std::string Command(const char* args, uint64_t sender)
 #endif
         if (b[0] && !SetSalvage(sender, b, c))
             return "[Auto Loot] /loot salvage on|off, or the most it may salvage: common, uncommon, rare, epic or legendary and a level "
-                   "(/loot salvage rare 20), or /loot salvage level <number>|any.";
+                   "(/loot salvage rare 20), /loot salvage level <number>|any, or /loot salvage backpack on|off for the other gear in your backpack too.";
         return Describe(sender);
     }
     if (is({"gear"})) {
@@ -3196,6 +3638,15 @@ std::string Command(const char* args, uint64_t sender)
         lists::Set(sender, "L" + std::to_string(n));
         return Describe(sender);
     }
+    if (is({"bases", "base", "home"}) && !_stricmp(b, "similar")) { // the choice in between
+        if (!A.act) return "[Auto Loot] harvesting is not available in this game version.";
+        lists::Set(sender, "WP+ WI-");
+        return Describe(sender);
+    }
+    if (is({"bases", "base", "home"}) && !_stricmp(b, "off")) { // off altogether, not the choice in between
+        lists::Set(sender, "WP- WI-");
+        return Describe(sender);
+    }
     int way = -1;
     if (is({"items", "item", "loot", "drops", "drop", "loose"})) way = filters::kLoose;
     else if (is({"corpses", "corpse", "bodies", "body", "enemies"})) way = filters::kCorpses;
@@ -3206,6 +3657,7 @@ std::string Command(const char* args, uint64_t sender)
     else if (is({"smash", "smashing", "break", "barrels", "furniture"})) way = filters::kBreak;
     else if (is({"halls", "hall", "hallchests", "hollowhalls"})) way = filters::kHalls;
     else if (is({"quest", "quests", "finds", "questfinds", "unique"})) way = filters::kFinds;
+    else if (is({"similar"})) way = filters::kSimilar;
     if (way < 0)
         return "[Auto Loot] unknown command. /loot help";
     const bool now = filters::With(lists::Of(sender)->choices, lists::Usual()).on[way];
@@ -3216,6 +3668,8 @@ std::string Command(const char* args, uint64_t sender)
 // Every command, its answers as lines.
 void Answer(const char* args, uint64_t sender, std::vector<std::string>& answers)
 {
+    if (AskWhy(args, sender)) return; // the answer follows (AnswerWhy)
+    if (const std::string_view line = filters::Store::Trim(args); line.starts_with("kept ")) return salvage::TellKept(sender, line.substr(5));
     if (!lists::Command(args, sender, answers)) answers.push_back(Command(args, sender));
 }
 
@@ -3277,6 +3731,16 @@ int LocalLeft(left::Left* out, int max)
 {
     uint64_t account = 0;
     return g_anyLeft.load() && Hosting() && LocalPlayer(account) ? TakeLeft(account, out, max) : 0;
+}
+
+#ifdef AL_DEV
+void TestWhy(uint32_t entity, bool boss) { g_testWhy = entity, g_testWhyBoss = boss; }
+#endif
+
+bool LocalWhy(std::string& line)
+{
+    uint64_t account = 0;
+    return g_anyWhySaid.load() && Hosting() && LocalPlayer(account) && TakeWhy(account, line);
 }
 
 bool LocalPause(bool on)

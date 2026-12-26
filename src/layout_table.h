@@ -74,6 +74,7 @@ struct Layout {
     uint64_t salvage;                                               // ItemActionType.Trash
     uint64_t itemFlags, flagSalvageable, flagTwitch, itemMaxLevel;  // ItemInfo
     uint64_t stateSlot, stateItem, stateMask, stateRarity, stateLevel, stateEquipped; // keen::ecs::ItemState
+    uint64_t actionBar; // keen::ecs::SlotSelection: the action bar's two rows
     uint64_t pickupLevel, pickupRarity;                             // PickupItemData
     uint64_t chatStore;                                             // the chat receiver's object -> the host's chat log
     uint64_t itemMap, itemMapBits, itemMapCapacity, itemMapIds;     // the item database's map of its items
@@ -94,6 +95,10 @@ struct Layout {
     uint64_t iconForbidden, iconCheck;
     uint8_t actionTip, actionSort, actionTutorial, actionBack, screenLootChest, screenStorage;
     bool marks, tips;
+    // ---- what keeps an item, in the loot window (why.cpp) ----
+    uint8_t *lootView, *viewEnd;         // in doLootHud: call doItemDetailView's front; in doItemDetailView: the end of its text column
+    uint64_t looted, viewItem, viewText; // the UI root's client -> the container looted; the view's request -> its item; the bundle's text style
+    bool why;
     uint64_t hintList, hintCount;       // the UI owner's key hints; the count's place after the list
     uint64_t realms;                    // the voxel world's realms, their count behind them
     uint64_t mouseScale;                // of the game's window object: how far the mouse turns the camera
@@ -110,7 +115,7 @@ struct Layout {
     uint64_t heading, highlight, gradient, rowBackground, rowColour, nineSliceBorder, styleDefault, styleColour, textInput;
 
     // features: true when every value they need was found
-    bool items, corpse, loose, limits, zones, ripe, taken, salvaging, looseGear, chests, breaking, tell;
+    bool items, corpse, loose, limits, zones, ripe, taken, salvaging, salvageBackpack, looseGear, chests, breaking, tell;
     // ---- the ring: the game client -> its world -> the ECS world's singletons (name hash, object), for ecs::VoxelGrid ----
     uint64_t clientWorld, singletons, singletonSize, singletonHash;
     bool ring;

@@ -146,6 +146,8 @@ int main()
         Check(Looting{}.on[kHalls] && !Looting{}.on[kFinds], "chests in the halls are opened, quest and unique finds left, until the player says otherwise");
         Check(Edit(p, "WD-") && Edit(p, "WQ+") && !With(p.choices, host).on[kHalls] && With(p.choices, host).on[kFinds], "each on its own");
         Check(p.choices.on[kHarvestables] == Rule::Leave && p.choices.on[kChests] == Rule::None, "and nothing else with them");
+        Check(!Looting{}.on[kSimilar] && EditAll(p, "WP+ WI-") == 0 && With(p.choices, host).on[kSimilar] && !With(p.choices, host).on[kBases], "in bases only what is like what they harvest");
+        Check(Edit(p, "WI+") && With(p.choices, host).on[kSimilar] && With(p.choices, host).on[kBases], "all of it again");
         Check(Edit(p, "WX+") && With(p.choices, host).on[kChests] && !With(p.choices, host).on[kHarvestables], "chests on, for this player alone");
         Player q;
         int64_t server = 0;
@@ -159,12 +161,13 @@ int main()
         r.Parse(s.Text());
         Check(r.players[7].choices == p.choices && r.players[8].choices == s.players[8].choices && r.players[7].kept.empty(), "read back from the file, each their own");
         Check(r.Text() == s.Text(), "and written the same again");
-        r.Parse("[7]\nradius = 7.5\nloose loot = off\ninside bases = on\nchests = on\nsmashing = on\nhollow halls chests = off\nquest and unique finds = on\ncorpses = maybe\n[8]\nradius = 90\n[b]\nradius = 50\n[9]\nradius = 0.2\n[a]\nradius = far\n");
+        r.Parse("[7]\nradius = 7.5\nloose loot = off\ninside bases = on\nchests = on\nsmashing = on\nhollow halls chests = off\nharvest similar = on\nquest and unique finds = on\ncorpses = maybe\n[8]\nradius = 90\n[b]\nradius = 50\n[9]\nradius = 0.2\n[a]\nradius = far\n");
         Check(r.players[7].choices.radius == 75 && r.players[7].choices.on[kLoose] == Rule::Leave && r.players[7].choices.on[kBases] == Rule::Take && r.players[7].choices.on[kChests] == Rule::Take, "written by hand");
         Check(r.players[7].choices.on[kHalls] == Rule::Leave && r.players[7].choices.on[kFinds] == Rule::Take, "the halls and the finds too");
+        Check(r.players[7].choices.on[kSimilar] == Rule::Take, "and harvesting similar plants");
         Check(r.players[7].kept.size() == 1 && r.players[7].choices.on[kCorpses] == Rule::None, "a wrong word is kept aside");
         Check(r.players[8].choices.radius == 500 && r.players[9].choices.radius == 10 && r.players[10].choices.radius == 0 && r.players[11].choices.radius == 500, "a radius out of reach is brought back into it");
-        Check(Edit(p, "WR.") && EditAll(p, "WL. WC. WH. WI. WX. WD. WQ.") == 0 && p.Empty(), "all of it back to the host's");
+        Check(Edit(p, "WR.") && EditAll(p, "WL. WC. WH. WI. WX. WD. WQ. WP.") == 0 && p.Empty(), "all of it back to the host's");
         Check(Meters(75) == "7.5" && Meters(50) == "5" && Meters(200) == "20", "as text");
     }
     { // salvaging
@@ -172,6 +175,18 @@ int main()
         Check(p.Empty() && !p.salvage.on && p.salvage.rarity == 1 && p.salvage.level == 10, "off by default");
         Check(Edit(p, "S+") && Edit(p, "SR3") && Edit(p, "SL25") && p.salvage.on && p.salvage.rarity == 3 && p.salvage.level == 25, "on, a rarity, a level");
         Check(!p.Empty(), "worth saving");
+        {
+            Player b;
+            Check(Edit(b, "SB+") && b.salvage.backpack && !b.salvage.on && !b.Empty(), "the backpack too");
+            const auto tokens = Tokens(b, 1000);
+            Check(std::find(tokens.begin(), tokens.end(), "SB+") != tokens.end(), "and it travels");
+            Check(Edit(b, "SB-") && b.Empty(), "and not");
+            for (const char* bad : {"SB", "SB.", "SB1", "SB++"}) Check(!Edit(b, bad), bad);
+            Store kept, again;
+            Edit(kept.players[7], "S+"), Edit(kept.players[7], "SB+");
+            again.Parse(kept.Text());
+            Check(again.players[7].salvage == kept.players[7].salvage && again.players[7].salvage.backpack, "and is kept in the file");
+        }
         for (const char* bad : {"S", "S.", "SR5", "SR", "SRx", "SL256", "SL-1", "SX1"}) Check(!Edit(p, bad), bad);
         Player q;
         for (const std::string& t : Tokens(p, 1000)) {

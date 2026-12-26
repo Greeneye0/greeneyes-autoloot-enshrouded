@@ -864,7 +864,7 @@ RemoteState Remote(const std::vector<std::string>& wishes, Output& out, std::str
 
 void Background(bool wanted, Output& out)
 {
-    static ULONGLONG askAt = 0;
+    static ULONGLONG askAt = 0, sentAt = 0;
     static int asked = 0;
     static bool was = false;
     if (g_open) { // the page asks, reads and sends itself
@@ -875,9 +875,10 @@ void Background(bool wanted, Output& out)
     ReadInbox();
     if (wanted && !was) askAt = now, asked = 0; // just opened: is the list still the same?
     was = wanted;
-    if (wanted && askAt && now >= askAt) {
+    if (wanted && askAt && now >= askAt && now - sentAt >= 1000) { // (however often it is opened)
         if (asked && g_known) askAt = 0;
         else {
+            sentAt = now;
             out.lines.push_back("/loot list");
             askAt = ++asked < 3 ? now + kAnswerWaitMs : 0;
         }
@@ -1131,6 +1132,8 @@ void Draw(const float root[4], const Input& in, Output& out)
 #endif
     if (tab == 0) ShowSimple(true);
 }
+
+const char* CategoryName(int kind) { return KindName(kind); }
 
 std::string NameOf(uint32_t item)
 {

@@ -1,0 +1,7 @@
+New: Inside Bases has a third choice, Harvest Similar. Harvest one plant in your base by hand, and all ripe ones of the same kind within your radius are harvested too. Everything else in your base stays as it is. Suggested by JoteRuso.
+New: Salvage Gear has a third choice, Backpack Too. It also salvages the other gear in your backpack that fits your salvage limits. What you wear, what is on your action bars, and what you marked with U, or with K in Quick Deposit, stays. Suggested by hynotes.
+New: open a corpse or a chest, and the item details say why Auto Loot left an item, such as your limit, your list or a setting that is off.
+Fixed: the window now follows the language set in the game. Before, it could show the language set in Steam. Thanks to a report by hshemaleh.
+Fixed: with Kiln, a setting you change in the Kiln launcher while the game is closed now reaches the mod. Before, it went back to the old one. Reported by JoteRuso.
+Fixed: a possible crash after opening the menus of several of my mods.
+On a server, Harvest Similar, Backpack Too and the reasons need 1.5.0 there.

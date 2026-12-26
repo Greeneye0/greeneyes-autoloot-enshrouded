@@ -1,4 +1,4 @@
-GREENEYE'S AUTOLOOT  -  Enshrouded mod, version 1.4.2
+GREENEYE'S AUTOLOOT  -  Enshrouded mod, version 1.5.0
 ================================================================================
 
 Picks up loot around you on its own: loose drops, the loot on enemy corpses and, if you want,
@@ -84,8 +84,12 @@ admin. Point at a setting and the right side says what it does, how it is set an
   Stand at a chest that stays shut for this reason, and a message tells you so.
   Turn it on and Harvestables and World Chests take those too.
 - Bosses and Elites: turn it off to open their loot by hand.
-- Inside Bases: turn it off to leave everything inside building zones alone, also when you stand
-  outside and your radius reaches in.
+- Inside Bases: three choices. Off leaves everything inside building zones alone, also when you
+  stand outside and your radius reaches in. Harvest Similar leaves it alone too, until you
+  harvest a plant there by hand: then all ripe ones of the same kind within your radius are
+  harvested as well. Pick one corn, and the corn around you comes along, but not the flax beside
+  it. This works with Harvestables off, and your item list and limits apply. Young plants stay
+  in the ground. On works as everywhere else.
 - Salvage Gear, Highest Rarity, Highest Level: see SALVAGING below.
 - Items and Limits: see below.
 
@@ -110,7 +114,7 @@ limit unless you give one of them its own.
 
 Simple: find an item on the right, by scrolling or typing, and click it to add it. Click it on
 the left to remove it. Typing the name of a category, such as bait, offers all of it. Below your
-list you see what is at its limit, such as Metal Scraps 1295 / 1000: it is not picked up until you
+list you see what is at its limit, such as Metal Scraps 1295 / 1000: it is not autolooted until you
 have less, or until you click No limit. Items with a limit of their own come last.
 
 Advanced:
@@ -126,6 +130,9 @@ When you stand at loot that stays because of a limit, a message at the right of 
 "You have 1544 · Limit 1000", once in ten minutes for each item. It also tells you when "Only your
 list" is on while your list is empty, since nothing is picked up then.
 What Auto Loot does not pick up stays where it is. Press E and you get it as usual.
+When you open a corpse or a chest by hand, the item details on the right say why Auto Loot left the
+item you point at: your limit and how many you have, your list, its category, your lowest gear
+level, a setting that is off, or that it is outside your radius.
 On a controller: up and down go through a page, left and right change the column or a value,
 A adds or removes, LB and RB go through the categories, and Y changes the tab.
 
@@ -169,17 +176,22 @@ fell out, nothing more is smashed.
 
 SALVAGING
 ---------
-Off at first. When it is on, gear that Auto Loot has just picked up is turned into runes, as
-the game's own Salvage does, if it is not above your Highest Rarity and your Highest Level.
-Both must fit. It starts at Uncommon and level 10. A message at the right of the screen shows
-each piece that was salvaged, with its rarity and level.
-Only gear Auto Loot picked up itself: what you have, wear, craft, store or take out of a chest
-yourself is never touched, nor is anything the game does not let you salvage.
+Off at first. Salvaged gear is gone for good.
+- On: gear that Auto Loot has just picked up is turned into runes, as the game's own Salvage
+  does, if it is not above your Highest Rarity and your Highest Level. Both must fit. It starts
+  at Uncommon and level 10. What you already have, craft or pick up yourself stays.
+- Backpack Too: the same goes for all other gear in your backpack, a few seconds after it got
+  there. That includes what you crafted, picked up, took out of a chest or just took off. What
+  stays: what you wear, both rows of your action bar, tools such as pickaxes and axes, what
+  your item list skips (mark it with U), and what you marked with K in Quick Deposit. If only
+  one of two rings of a kind is marked, the other can go. When it isn't clear which one is
+  meant, such as after an upgrade, both stay. It starts ten seconds after you turn it on.
+A message at the right of the screen shows each piece that was salvaged, with its rarity and
+level. Anything the game does not let you salvage stays.
 One-of-a-kind finds are never salvaged, whatever their rarity and level: gear that lies in one
 chest only, or that the game's journal tells of, such as the Golden War Hero Axe.
-While you have a window open, looted gear waits and is salvaged once you close it. To keep a
-piece, put it on, store it or mark it with U before you close the window.
-Salvaged gear is gone for good.
+While you have a window open, gear waits and is salvaged once you close it. To keep a piece,
+put it on, store it or mark it with U (or K in Quick Deposit) before you close the window.
 
 
 CHAT COMMANDS
@@ -196,11 +208,12 @@ CHAT COMMANDS
     /loot smash on|off             barrels, crates, jars and furniture
     /loot harvestables on|off
     /loot bosses on|off
-    /loot bases on|off
+    /loot bases on|off|similar     similar: only what is like a plant you harvest by hand there
     /loot limit 1000               your limit for every item but currency, or none
     /loot gear 20                  lowest gear level to pick up, or any
     /loot salvage on|off
     /loot salvage uncommon 10      highest rarity and level (or: any)
+    /loot salvage backpack on|off  all other gear in your backpack too
 All of them change your own settings only.
 
 
@@ -250,12 +263,31 @@ THANKS
 - Lomack, for helping test.
 - cw, for the wild plant list of Auto Loot Plus.
 - FWSWBN and hynotes, for the idea to smash barrels and furniture.
+- hynotes, for the idea to salvage what is already in the backpack.
+- JoteRuso, for the idea to harvest the rest of a crop after the first one by hand.
 - AM1908, for the quest that auto looting could break, and the ideas for chests.
+- hshemaleh, for reporting that the language set in the game was ignored.
 - The players who wrote what they would like an auto loot mod to do.
 
 
 CHANGES
 -------
+1.5.0
+- New: Inside Bases has a third choice, Harvest Similar. Harvest one plant in your base by hand,
+  and all ripe ones of the same kind within your radius are harvested too. Everything else in
+  your base stays as it is. Suggested by JoteRuso.
+- New: Salvage Gear has a third choice, Backpack Too. It also salvages the other gear in your
+  backpack that fits your salvage limits. What you wear, what is on your action bars, and what
+  you marked with U, or with K in Quick Deposit, stays. Suggested by hynotes.
+- New: open a corpse or a chest, and the item details say why Auto Loot left an item, such as
+  your limit, your list or a setting that is off.
+- Fixed: the window now follows the language set in the game. Before, it could show the language
+  set in Steam. Thanks to a report by hshemaleh.
+- Fixed: with Kiln, a setting you change in the Kiln launcher while the game is closed now
+  reaches the mod. Before, it went back to the old one. Reported by JoteRuso.
+- Fixed: a possible crash after opening the menus of several of my mods.
+- On a server, Harvest Similar, Backpack Too and the reasons need 1.5.0 there.
+
 1.4.2
 - Fixed: with the game's own "Auto-collect loose loot" option on, loose items close to you were
   picked up even if your list leaves them or their limit was reached. Your list and your limits

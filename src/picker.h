@@ -50,6 +50,7 @@ bool Leaves(uint32_t item);                  // auto loot leaves it (its limit a
 void Flip(uint32_t item);
 
 std::string NameOf(uint32_t item); // as the game calls it, while the UI is built
+const char* CategoryName(int kind); // filters::KindOf
 void RenewNames();                 // the game shows another language: they are looked up again
 
 std::string Snapshot(); // dev: what the page shows, as JSON

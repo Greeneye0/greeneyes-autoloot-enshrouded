@@ -27,6 +27,12 @@ int main()
     world.emplace(9197, Setup{{9219, 4}, {9220, 4}, {9221, 4}});
     bag_pages::Collect(of(1), 4, 70, of, list);
     CHECK(list.count == 12 && list.at[9].entity == 9219 && list.at[10].entity == 9220 && list.at[11].entity == 9221 && list.at[10].category == 4);
+    // the backpack's own first row (2026-12-25): the player says virtual (5), the backpack itself ordinary (4)
+    CHECK(list.at[7].entity == 9197 && list.at[7].category == 5);
+    world.erase(9197);
+    world.emplace(9197, Setup{{9197, 4}, {9219, 4}, {9220, 4}, {9221, 4}});
+    bag_pages::Collect(of(1), 4, 70, of, list);
+    CHECK(list.count == 12 && list.at[7].entity == 9197 && list.at[7].category == 4 && list.at[0].category == 2);
     // links in a circle end, and every page is there once
     world.emplace(9220, Setup{{9197, 5}, {1, 2}, {9214, 4}, {77, 4}});
     bag_pages::Collect(of(1), 4, 70, of, list);

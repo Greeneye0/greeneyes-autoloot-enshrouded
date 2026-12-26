@@ -36,9 +36,12 @@ public sealed class LootingOptions
     [Comment("Off: Leaves the loot of bosses and elites to you.\nOn: Takes the loot of bosses and elites too.")]
     [PreviewImage("previews/bosses.png")]
     public bool BossesAndElites { get; set; } = true;
-    [Comment("Off: Leaves everything inside bases alone, such as your farm.\nOn: Works inside bases too.")]
+    [Comment("Off: Leaves everything inside bases alone, such as your farm.\nOn: Works inside bases too.\nFor something in between, see Harvest Similar.")]
     [PreviewImage("previews/bases.png")]
     public bool InsideBases { get; set; } = true;
+    [Comment("Off: You harvest everything in bases yourself.\nOn: When you harvest a plant in a base by hand, all ripe ones of the same kind within your radius are harvested too, even with Harvestables off. Your item list and limits apply.\nOnly matters while Inside Bases is off.")]
+    [PreviewImage("previews/harvest-similar.png")]
+    public bool HarvestSimilar { get; set; } = false;
     [Comment("Leaves gear below this item level where it is. If your salvage settings would turn it into runes, it is picked up and salvaged instead.\n0: Picks up gear of any level.")]
     [PreviewImage("previews/gear-level.png")]
     [Range(0, 60, 1, SoftMax = true)] public int LowestGearLevel { get; set; } = 0;
@@ -53,9 +56,12 @@ public sealed class LimitsOptions
 
 public sealed class SalvageOptions
 {
-    [Comment("Off: Keeps the gear it picks up.\nOn: Turns gear into runes right after auto loot picks it up, and shows what was salvaged.\nGear you have, wear, store or craft is never touched, and one-of-a-kind finds are never salvaged. Salvaged gear is gone for good.")]
+    [Comment("Off: Keeps the gear it picks up.\nOn: Turns gear into runes right after auto loot picks it up, and shows what was salvaged.\nOne-of-a-kind finds are never salvaged. Salvaged gear is gone for good.\nFor gear you already have, see Backpack Too.")]
     [PreviewImage("previews/salvage.png")]
     public bool SalvageGear { get; set; } = false;
+    [Comment("Off: Salvages only the gear auto loot picks up.\nOn: Also salvages all other gear in your backpack that fits the rarity and level below, even what you crafted or picked up yourself. Not what you wear, what is in your action bar, what you marked with K in Quick Deposit, tools, or what your item list skips.\nNeeds Salvage Gear. Salvaged gear is gone for good.")]
+    [PreviewImage("previews/salvage-backpack.png")]
+    public bool BackpackToo { get; set; } = false;
     [Comment("Gear rarer than this is kept.")]
     [PreviewImage("previews/rarity.png")]
     public SalvageRarityMode HighestRarity { get; set; } = SalvageRarityMode.Uncommon;
@@ -96,7 +102,9 @@ new(s=>s.Enabled?1:0,(s,v)=>s.Enabled=v!=0,0,1),
         new(s=>s.Looting.LowestGearLevel,(s,v)=>s.Looting.LowestGearLevel=v,0,255),
         new(s=>s.Looting.SmashObjects?1:0,(s,v)=>s.Looting.SmashObjects=v!=0,0,1),
         new(s=>s.Looting.HollowHallsChests?1:0,(s,v)=>s.Looting.HollowHallsChests=v!=0,0,1),
-        new(s=>s.Looting.QuestFinds?1:0,(s,v)=>s.Looting.QuestFinds=v!=0,0,1)
+        new(s=>s.Looting.QuestFinds?1:0,(s,v)=>s.Looting.QuestFinds=v!=0,0,1),
+        new(s=>s.Salvage.BackpackToo?1:0,(s,v)=>s.Salvage.BackpackToo=v!=0,0,1),
+        new(s=>s.Looting.HarvestSimilar?1:0,(s,v)=>s.Looting.HarvestSimilar=v!=0,0,1)
     };
     internal static readonly (string id,string label)[] Actions = {
 ("Open","Open the settings window"),
@@ -111,18 +119,23 @@ new(s=>s.Enabled?1:0,(s,v)=>s.Enabled=v!=0,0,1),
     ModConfig<Preferences> config = null!;
     long next;
     bool initial = true;
+    string written = "";
 
     public override void OnLoad()
     {
         config=Config.Register<Preferences>(ConfigKind.Client);
         for(int i=0;i<Fields.Length;i++) last[i]=Fields[i].Read(config.Value);
+        bool off=last[0]==0;
+        int[] saved=LoadSynced();
+        ApplySynced(last,saved);
+        
         
         file=MemoryMappedFile.CreateOrOpen(@"Local\Greeneye."+Id+".Controls.1."+Environment.ProcessId,1536);
         view=file.CreateViewAccessor(0,1536);
         // A fault-disabled instance can leave its mapping alive until GC.
         // Discard pending requests and key overrides before the new handshake.
         view.WriteArray(0,new byte[1536],0,1536);
-        if(last[0]==0) view.Write(132,1);
+        if(off) view.Write(132,1);
         Context.Tick.Pre+=Tick;
         items=new ItemsPage(Id);
     }
@@ -182,6 +195,69 @@ new(s=>s.Enabled?1:0,(s,v)=>s.Enabled=v!=0,0,1),
             }
         }
         return dirty;
+    }
+
+    // The values the native mod last confirmed, kept between game starts in this mod's Kiln data
+    // folder. A setting changed in the Kiln launcher while the game was closed differs from them,
+    // so the first sync sends it to the mod; a setting that did not change in Kiln follows the
+    // mod's own file, as before. With no file yet (first start of this version) the mod's file
+    // wins for every setting, so existing settings and hand edits stay.
+    const string SyncedHeader = "synced 1";
+    string SyncedPath => System.IO.Path.Combine(Context.DataDirectory,"synced-"+PathKey(config.FilePath)+".txt");
+    // One memory per settings file: Kiln profiles keep their own settings but share the data folder.
+    internal static string PathKey(string path)
+    {
+        uint h=2166136261;
+        foreach(char c in path.ToUpperInvariant()) h=(h^c)*16777619;
+        return h.ToString("x8");
+    }
+
+    internal static int[] ParseSynced(string text)
+    {
+        var parts=text.Split((char[]?)null,StringSplitOptions.RemoveEmptyEntries);
+        if(parts.Length<2 || parts[0]+" "+parts[1]!=SyncedHeader) return Array.Empty<int>();
+        var values=new int[parts.Length-2];
+        for(int i=0;i<values.Length;i++)
+            if(!int.TryParse(parts[i+2],out values[i])) return Array.Empty<int>();
+        return values;
+    }
+
+    internal static void ApplySynced(int[] last, int[] saved)
+    {
+        for(int i=0;i<last.Length && i<saved.Length;i++)
+            if(saved[i]>=Fields[i].Min && saved[i]<=Fields[i].Max) last[i]=saved[i];
+    }
+
+    // null while a request still waits for the mod's answer: only confirmed values are kept.
+    internal static string? Synced(MemoryMappedViewAccessor view, int[] last, List<int>? extra=null)
+    {
+        for(int i=0;i<last.Length;i++){
+            int offset=4*(i<8 ? i+1 : i+2); // the same slots as Sync
+            if(view.ReadInt32(128+offset)!=0) return null;
+        }
+        var values=new List<int>(last);
+        if(extra!=null) values.AddRange(extra);
+        return SyncedHeader+" "+string.Join(" ",values);
+    }
+
+    int[] LoadSynced()
+    {
+        try{
+            var path=SyncedPath;
+            if(!System.IO.File.Exists(path)) return Array.Empty<int>();
+            written=System.IO.File.ReadAllText(path).Trim();
+            return ParseSynced(written);
+        }catch(Exception e){ Log.Warn("Could not read the last synced settings: "+e.Message); return Array.Empty<int>(); }
+    }
+
+    void SaveSynced()
+    {
+        var extra=new List<int>();
+        
+        string? text=Synced(view,last,extra);
+        if(text==null || text==written) return;
+        try{ System.IO.Directory.CreateDirectory(Context.DataDirectory); System.IO.File.WriteAllText(SyncedPath,text); written=text; }
+        catch(Exception e){ Log.Warn("Could not keep the synced settings: "+e.Message); written=text; }
     }
 
 #pragma warning disable KILNX033
@@ -542,6 +618,7 @@ new(s=>s.Enabled?1:0,(s,v)=>s.Enabled=v!=0,0,1),
         
         initial=false;
         if(dirty)config.Save();
+        SaveSynced();
         while(keys.Count<Actions.Length){
             int i=keys.Count;
             var a=Actions[i];

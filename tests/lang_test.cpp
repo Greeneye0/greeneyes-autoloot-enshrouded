@@ -23,8 +23,8 @@ int main()
     using lang::T;
     struct Row { const char* name; Str help; const char* marks; bool values = true; Str more = Str::Count; };
     const Row rows[] = {{"Auto Loot", Str::HelpMine, "-+", true, Str::QuickTip}, {"Radius", Str::HelpRadius, ""}, {"Loose Loot", Str::HelpLoose, "-+"}, {"Corpses", Str::HelpCorpses, "-+"}, {"World Chests", Str::HelpChests, "-~+"},
-                        {"Smash Objects", Str::HelpBreak, "-+"}, {"Harvestables", Str::HelpHarvest, "-+"}, {"Quest Finds", Str::HelpFinds, "-+"}, {"Bosses", Str::HelpBosses, "-+"}, {"Bases", Str::HelpBases, "-+"},
-                        {"Salvage", Str::HelpSalvage, "-+"}, {"Rarity", Str::HelpRarity, ""}, {"Level", Str::HelpLevel, "="}, {"Items", Str::HelpItems, "", false, Str::MarkTip}};
+                        {"Smash Objects", Str::HelpBreak, "-+"}, {"Harvestables", Str::HelpHarvest, "-+"}, {"Quest Finds", Str::HelpFinds, "-+"}, {"Bosses", Str::HelpBosses, "-+"}, {"Bases", Str::HelpBases, "-~+"},
+                        {"Salvage", Str::HelpSalvage, "-+~"}, {"Rarity", Str::HelpRarity, ""}, {"Level", Str::HelpLevel, "="}, {"Items", Str::HelpItems, "", false, Str::MarkTip}};
     const Str warnings[] = {Str::Asking, Str::NoAnswer, Str::ServerOff, Str::OldSettings, Str::OldServer};
     constexpr float kWidth = 560 - 2 * 70, kHeight = 1133; // panel.cpp: Explain's own numbers, and the page with all 14 rows
     float tallest = 0, widest = 0;
@@ -58,6 +58,16 @@ int main()
             const float wide = 16 + wrap::Width(T(s)) + 34 + wrap::Width(std::string(T(Str::RowFinds)) + " · " + T(Str::Off));
             Check(wide <= 640, code, s == Str::ChestUnique ? "ChestUnique" : "ChestQuest", "too wide by", wide - 640);
             widest = (std::max)(widest, wide);
+        }
+        const float head = wrap::Width(T(Str::NotPicked)); // over it, and in the item details
+        Check(*T(Str::NotPicked) && head <= 620, code, "NotPicked", "too wide by", head - 620);
+        // why an item stays (why.cpp): as many blanks as there are words for them, nothing else a format would take
+        const struct { Str text; int blanks; } reasons[] = {{Str::WhySetTo, 2}, {Str::WhyVisitor, 0}, {Str::WhyOther, 0}, {Str::WhySkipped, 0}, {Str::WhyCategory, 1}, {Str::WhyNotListed, 0},
+                                                            {Str::WhyLimit, 2}, {Str::WhyGear, 2}, {Str::WhyRadius, 1}, {Str::WhyFull, 0}, {Str::WhyTaken, 0}};
+        for (const auto& r : reasons) {
+            int blanks = 0, percents = 0;
+            for (const char* at = T(r.text); *at; ++at) percents += *at == '%', blanks += *at == '%' && at[1] == 's';
+            Check(*T(r.text) && blanks == r.blanks && percents == r.blanks, code, "why an item stays", "blanks", blanks);
         }
     }
     printf("lang: %d checks, %d failed (the longest takes %.0f of %.0f, the widest message %.0f of 640)\n", checks, failed, tallest, kHeight - 62 - 104, widest);

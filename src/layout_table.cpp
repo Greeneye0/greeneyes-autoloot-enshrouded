@@ -80,9 +80,11 @@ void Host(layout::Table& t)
     t.Declare("break", "smashing barrels, crates and furniture");
     t.Requires("break", "act,limits,zones"); // never without knowing where the bases are
     t.Declare("salvage", "salvaging looted gear");
+    t.Declare("backpack", "salvaging the other gear in the backpack");
     t.Declare("looseGear", "how good gear lying on the ground is");
     t.Declare("tell", "telling the other players in the world what was salvaged");
     t.Requires("salvage", "items");
+    t.Requires("backpack", "salvage");
     t.Requires("salvage", "limits");
     // what only works on top of looking around, or of using what is found
     for (const char* f : {"loose", "limits", "zones", "ripe", "taken", "looseGear"}) t.Requires(f, "world");
@@ -226,6 +228,8 @@ void Host(layout::Table& t)
     A.items = t.On("items");
     A.tell = t.On("tell");
     A.salvaging = t.On("salvage");
+    A.actionBar = t.Field("ecs.slots.actionBar", "backpack", "keen::ecs::SlotSelection", "actionbarEntityIds");
+    A.salvageBackpack = t.On("backpack");
     A.looseGear = t.On("looseGear");
     A.corpse = t.On("corpse");
     A.loose = t.On("loose");
@@ -379,9 +383,11 @@ void ResolveClient(layout::Table& t)
     t.Declare("frames", "the window's input read once a frame");
     t.Declare("marks", "marking items in the backpack for auto loot to leave");
     t.Declare("tips", "the key hint for marking an item");
+    t.Declare("why", "why an item stays, in the loot window's item details");
     t.Requires("marks", "window");
     t.Requires("marks", "picker");
     t.Requires("tips", "marks");
+    t.Requires("why", "window,picker,frames");
     t.Requires("picker", "items,panel");
     const char* INFO = "keen::ItemInfo";
     A.itemName = t.Field("item.name", "picker", INFO, "name");
@@ -420,7 +426,7 @@ void ResolveClient(layout::Table& t)
     A.slotSelected = inside("ui.itemSlot.selected", "marks", A.itemSlot, 0x1200, "45 38 B5 ?? ?? ?? ?? 0F 84 ?? ?? ?? ?? B2 04", 3, 4, 0x40, 0x200); // a controller is on it: its glow
     A.iconForbidden = t.FieldIn("bundle.forbidden", "marks", B, "keen::FbUiGenericIcons", "forbidden");
     A.iconCheck = t.FieldIn("bundle.checkmark", "marks", B, "keen::FbUiGenericIcons", "checkmark");
-    A.screenLootChest = uint8_t(t.Enum("screen.ReadOnlyLootChest", "marks", "keen::HudScreenType", "ReadOnlyLootChest"));
+    A.screenLootChest = uint8_t(t.Enum("screen.ReadOnlyLootChest", "marks,why", "keen::HudScreenType", "ReadOnlyLootChest"));
     A.screenStorage = uint8_t(t.Enum("screen.StorageChest", "marks", "keen::HudScreenType", "StorageChest"));
     constexpr char kBarOptions[] = "44 38 03 74 ?? C7 45 ?? 00 00 20 41 44 38 43 01 74"; // a row (+0), and a filled one (+1), which spaces its hints itself
     A.hintBar = t.Function("fn.HintBar", "tips", "48 89 5C 24 20 55 56 57 41 54 41 55 48 8D 6C 24 C9 48 81 EC B0 00 00 00");
@@ -439,6 +445,39 @@ void ResolveClient(layout::Table& t)
     A.actionSort = uint8_t(t.Enum("action.SortBackpack", "tips", ACTION, "SortBackpack"));
     A.actionTutorial = uint8_t(t.Enum("action.ShowTutorial", "tips", ACTION, "ShowTutorial"));
     A.actionBack = uint8_t(t.Enum("action.Back", "tips", ACTION, "Back"));
+
+    // ---- why an item stays, in the loot window's item details ----
+    {
+        // doLootHud goes home unless its screen is up and something is looted: cmp byte [client + screen], ReadOnlyLootChest; ...;
+        // lea rax, [client + looted]; cmp dword [rax], 0
+        constexpr char kLooted[] = "80 BE ?? ?? 00 00 ?? 48 89 B5 ?? ?? 00 00 75 ?? 48 8D 86 ?? ?? 00 00 44 39 38 0F 84";
+        A.looted = t.Code1("ui.looted", "why", kLooted, 19, 4, 0x100, 0x100000);
+        uint8_t* at = t.Src().find ? t.Src().find(kLooted) : nullptr;
+        uint8_t* hud = at ? t.FunctionOf(at) : nullptr;
+        uint32_t screen = 0;
+        uint8_t shown = 0;
+        if (at) t.Src().read(at + 2, &screen, 4), t.Src().read(at + 6, &shown, 1);
+        t.Check("ui.looted", at && screen == A.uiScreen && shown == A.screenLootChest, "the loot window's own check reads another screen");
+        // the two ends of doItemDetailView: its text column, then the column around it
+        constexpr char kViewEnd[] = "E8 ?? ?? ?? ?? 48 8D 8D ?? ?? 00 00 E8 ?? ?? ?? ?? 80 BE ?? ?? 00 00 00 74 ?? 48 8B 05";
+        uint8_t* end = t.Src().find ? t.Src().find(kViewEnd) : nullptr;
+        uint8_t* view = end && t.CallTarget(end) && t.CallTarget(end) == t.CallTarget(end + 12) ? t.FunctionOf(end) : nullptr;
+        A.viewEnd = view ? end : nullptr;
+        t.Derived("itemView.end", "why", view ? int64_t(end - t.Src().base) : -1, end ? "not two widgets that end" : "signature not found");
+        // doLootHud's one call to a function that calls doItemDetailView
+        uint8_t *front = nullptr, *site = nullptr;
+        int fronts = 0;
+        const core::Code body = core::BodyOf(t, view ? hud : nullptr);
+        for (size_t i = 0; i + 5 <= body.b.size(); ++i) {
+            uint8_t* callee = body.b[i] == 0xe8 ? t.CallTarget(body.fn + i) : nullptr;
+            if (!callee || t.FunctionOf(callee) != callee || t.CallsIn(callee, view, nullptr, 0) != 1) continue;
+            ++fronts, front = callee, site = body.fn + i;
+        }
+        A.lootView = fronts == 1 ? site : nullptr;
+        t.Derived("loot.itemView", "why", fronts == 1 ? int64_t(site - t.Src().base) : -1, "the loot window does not show its item once");
+        A.viewItem = core::InFn(t, "itemView.item", "why", core::BodyOf(t, fronts == 1 ? front : nullptr), "8B 4B ?? E8 ?? ?? ?? ?? 48 8B D0", 2, 1, 4, 0x40);
+        A.viewText = t.FieldIn("bundle.secondaryText", "why", B, "keen::FbUiCharacterStyles", "secondaryText");
+    }
 
     A.fill = t.FieldIn("bundle.fill", "panel", B, "keen::FbUiGradients", "whiteToBlackTest");
     A.flame = t.FieldIn("bundle.flameIcon", "panel", B, "keen::FbUiIcons", "flameIcon");
@@ -516,6 +555,7 @@ void ResolveClient(layout::Table& t)
     A.frames = t.On("frames");
     A.marks = t.On("marks");
     A.tips = t.On("tips");
+    A.why = t.On("why");
 }
 
 } // namespace al_layout

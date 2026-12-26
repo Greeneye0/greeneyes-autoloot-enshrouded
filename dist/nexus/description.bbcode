@@ -18,12 +18,13 @@ Walk past it, and it's in your bag. Greeneye's Autoloot picks up the loot around
 [list]
 [*][b]Loose loot and corpses[/b] within your radius, from 1 to 50 meters. Corpses are searched the way pressing E does it, so special items come along.[/*]
 [*][b]Plants and crops, if you want.[/b] Wild plants, and your own crops once they are fully grown. Young ones stay in the ground.[/*]
+[*][b]Harvest one, get the whole bed.[/b] In your base it can wait until you harvest a plant by hand, and then harvest all the ripe ones of that kind around you.[/*]
 [*][b]World chests, if you want.[/b] It takes what your list allows and leaves the rest inside.[/*]
 [*][b]Quest finds stay yours.[/b] Quest objects, collectibles and one-of-a-kind finds are left for you, unless you say otherwise.[/*]
 [*][b]Barrels, crates and furniture, if you want.[/b] It smashes them and picks up what falls out. Never in or right next to a base.[/*]
 [*][b]Your own item list.[/b] Skip what you don't need, or pick up only what you list. Mark an item right in your backpack with U. One item at a time or a whole category, such as armor, weapons, bait or food.[/*]
 [*][b]Limits.[/b] It stops at 1000 of an item, counting your backpack and the storage in [b]all[/b] your bases. Set another number for everything or for one item. Runes and other currency have no limit.[/*]
-[*][b]Salvage as you loot.[/b] Old gear turns into runes, up to a rarity and level you pick. A message shows each piece.[/*]
+[*][b]Salvage as you loot.[/b] Old gear turns into runes, up to a rarity and level you pick, and the other gear in your backpack too if you like. A message shows each piece.[/*]
 [*][b]Everyone has their own settings.[/b] On a server, each player sets it up the way they like. Nobody has to be an admin.[/*]
 [*][b]Looks like the game.[/b] The settings window is built from the game's own pieces, in all 15 languages, with mouse or controller.[/*]
 [/list]
@@ -83,7 +84,7 @@ Shift+L opens them (controller: hold LB and press B). Point at a setting, and th
 [*][b]Loose Loot[/b], [b]Corpses[/b], [b]Bosses and Elites[/b]: on at first.[/*]
 [*][b]World Chests[/b], [b]Smash Objects[/b] and [b]Harvestables[/b]: off at first.[/*]
 [*][b]Quest Finds[/b]: off at first. Quest objects, collectibles and one-of-a-kind finds are left for you, also in chests. Some quests are only offered while you haven't found their object yet, so taking it early can cost you the quest.[/*]
-[*][b]Inside Bases[/b]: turn it off to leave everything inside building zones alone.[/*]
+[*][b]Inside Bases[/b]: Off leaves everything inside building zones alone. Harvest Similar does too, until you harvest a plant there by hand: then all ripe ones of the same kind within your radius follow, even with Harvestables off. Your list and limits count. On a server this needs version 1.5.0 there.[/*]
 [*][b]Salvage Gear[/b], [b]Highest Rarity[/b], [b]Highest Level[/b]: see Salvaging.[/*]
 [*][b]Items and Limits[/b]: your list, see below.[/*]
 [/list]
@@ -100,6 +101,7 @@ Stop picking up what you have enough of. "What to pick up" has two choices, [b]E
 [*][b]Lowest gear level[/b]: lower armor, shields, rings and weapons are left, unless your salvage settings turn them into runes.[/*]
 [*][b]Straight from your backpack[/b]: point at an item and press U (controller: hold LT and press Y). Auto Loot leaves it from then on, and a small sign marks it. Press U again to undo. It is the same list.[/*]
 [*][b]A message tells you[/b] when loot stays because of a limit. Press E and you get it anyway.[/*]
+[*][b]Why was it left?[/b] Open a corpse or a chest, point at an item, and its details say why Auto Loot left it: your limit, your list, a setting that is off. On a server this needs version 1.5.0 there.[/*]
 [/list]
 [center][img]https://staticdelivery.nexusmods.com/mods/5811/images/564/564-1798104681-1524688792.jpg[/img]
 
@@ -137,11 +139,13 @@ Smash Objects breaks barrels, crates, jars, sacks, vases and furniture within yo
 
 [size=4][b]Salvaging[/b][/size]
 
-Off at first. Gear that Auto Loot has just picked up becomes runes, the way the game's own Salvage does it, if it isn't above your highest rarity [b]and[/b] your highest level. It starts at Uncommon and level 10.
-
-What you already have, wear, craft, store or take out of a chest yourself is never touched. One-of-a-kind finds are never salvaged either, whatever their rarity and level. Salvaged gear is gone for good.
-
-While you have a window open, looted gear waits and is salvaged once you close it. To keep a piece, put it on, store it or mark it with U before you close the window.
+Off at first. Salvaged gear becomes runes, the way the game's own Salvage does it, and is gone for good. A piece only goes if it isn't above your highest rarity [b]and[/b] your highest level. It starts at Uncommon and level 10.
+[list]
+[*][b]On[/b]: only gear that Auto Loot has just picked up. What you already have, craft or pick up yourself stays.[/*]
+[*][b]Backpack Too[/b]: the other gear in your backpack as well, also what you crafted, picked up yourself or just took off. On a server this needs version 1.5.0 there.[/*]
+[*][b]What always stays[/b]: what you wear, both rows of your action bar, tools, one-of-a-kind finds, and what you marked with U, or with K in [url=https://www.nexusmods.com/enshrouded/mods/195]Quick Deposit[/url].[/*]
+[/list]
+While you have a window open, gear waits and is salvaged once you close it. To keep a piece, put it on, store it or mark it before you close the window.
 
 [line]
 
@@ -196,7 +200,10 @@ Something stays on the ground? Look at Items and Limits first: it may be at its 
 [list]
 [*][b]Lomack[/b], for helping test. Thank you![/*]
 [*][b]FWSWBN[/b] and [b]hynotes[/b], for the idea to smash barrels and furniture.[/*]
+[*][b]hynotes[/b], for the idea to salvage what is already in the backpack.[/*]
+[*][b]JoteRuso[/b], for the idea to harvest the rest of a crop after the first one by hand.[/*]
 [*][b]AM1908[/b], for the quest that auto looting could break, and the ideas for chests.[/*]
+[*][b]hshemaleh[/b], for reporting that the language set in the game was ignored.[/*]
 [*][b]cw[/b], for the plant list of [url=https://www.nexusmods.com/enshrouded/mods/170]Auto Loot Plus[/url] (MIT License), which tells wild plants from planted ones.[/*]
 [/list]
 
@@ -225,7 +232,16 @@ They all run on the Greeneye Loader, so they install side by side.
 
 The last 10 versions, newest first.
 
-[b]1.4.2[/b]
+[b]1.5.0[/b]
+[list]
+[*]New: Inside Bases has a third choice, Harvest Similar. Harvest one plant in your base by hand, and all ripe ones of the same kind within your radius are harvested too. Everything else in your base stays as it is. Suggested by JoteRuso.[/*]
+[*]New: Salvage Gear has a third choice, Backpack Too. It also salvages the other gear in your backpack that fits your salvage limits. What you wear, what is on your action bars, and what you marked with U, or with K in Quick Deposit, stays. Suggested by hynotes.[/*]
+[*]New: open a corpse or a chest, and the item details say why Auto Loot left an item, such as your limit, your list or a setting that is off.[/*]
+[*]Fixed: the window now follows the language set in the game. Before, it could show the language set in Steam. Thanks to a report by hshemaleh.[/*]
+[*]Fixed: with Kiln, a setting you change in the Kiln launcher while the game is closed now reaches the mod. Before, it went back to the old one. Reported by JoteRuso.[/*]
+[*]Fixed: a possible crash after opening the menus of several of my mods.[/*]
+[*]On a server, Harvest Similar, Backpack Too and the reasons need 1.5.0 there.[/*]
+[/list][b]1.4.2[/b]
 [list]
 [*]Fixed: with the game's own "Auto-collect loose loot" option on, loose items close to you were picked up even if your list leaves them or their limit was reached. Your list and your limits now hold for that option too, also while a window is open. Reported by Felup.[/*]
 [*]With Loose Loot off, that option still picks up everything next to you, as in the game.[/*]

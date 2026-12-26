@@ -55,6 +55,11 @@ bool LocalCommand(const char* args, std::vector<std::string>& answers);
 int LocalSalvaged(salvage::Done* out, int max);
 // What was left lying for them since then, and why (left_rule.h).
 int LocalLeft(left::Left* out, int max);
+// The answer to their "/loot why <entity>" (why_rule.h), a pass of the looting later.
+bool LocalWhy(std::string& line);
+#ifdef AL_DEV
+void TestWhy(uint32_t entity, bool boss); // the player themself: their backpack is answered as if it lay in a (boss) corpse
+#endif
 
 // Back to the game's own values.
 void Restore();

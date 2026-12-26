@@ -17,6 +17,7 @@ struct MouseState {
 
 void Next();  // a UI pass begins (window::Tick)
 bool First(); // it is its frame's first one: only this one takes what was typed, the wheel, the host's answers
+bool Last();  // its frame's last one, which draws: what the game's own windows show of ours changes after it
 
 ULONGLONG Now(); // GetTickCount64 as of the first pass
 bool Focused();

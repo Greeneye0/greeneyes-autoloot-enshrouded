@@ -8,7 +8,7 @@ Picks up the loot around you: loose drops, corpses and, if you want, wild plants
 
 - **Your own list.** Skip what is on it, or pick up only what is on it. Single items or whole categories, and a lowest gear level.
 - **Limits.** Stops at 1000 of an item, counting your backpack and the storage in all your bases. Change it for everything or for one item.
-- **Salvage as you loot.** Old gear turns into runes, up to a rarity and level you pick.
+- **Salvage as you loot.** Old gear turns into runes, up to a rarity and level you pick. If you like, the other gear in your backpack too.
 - **Smashes barrels, crates and furniture**, if you want. Never in or right next to a base.
 - **Crops only when ripe**, read from their growing stage.
 - **Everyone has their own settings**, on servers too. No admin needed.
@@ -56,9 +56,11 @@ The mod runs in the [Greeneye Loader](https://github.com/Greeneye0/greeneye-load
 - `arealoot.cpp`: the looting, on whatever runs the world. It works inside the game's own pickup system and goes through the game's own actions, so loot, plants and chests behave as if the player had pressed E.
 - `lists.cpp`, `filters.h`: each player's settings, item list and limits (`autoloot-items.txt`). `stock.cpp` counts the storage in all bases.
 - `break_rule.h`, `breakables.h`: which objects may be smashed, and what they give.
-- `crop_rule.h`, `growth_data.h`: when a plant is ripe, and what it gives. `salvage.cpp`, `salvage_rule.h`: gear into runes.
+- `crop_rule.h`, `growth_data.h`: when a plant is ripe, and what it gives. `similar_rule.h`: harvesting what is like a plant the player harvested by hand in a base. `salvage.cpp`, `salvage_rule.h`: gear into runes.
 - `window.cpp`, `panel.cpp`, `picker.cpp`: the settings window and the item page, drawn with the game's own interface. `nativeflame.h`: the ring on the ground.
+- `keep_marks.h`: what the player marked with K in Quick Deposit, read by their own game and told to the host, which never salvages it.
 - `marks.cpp`: the sign on items in the backpack, its key and the key's hint. `finds.h`: the chests and pickups with something found nowhere else.
+- `why.cpp`, `why_rule.h`: in the loot window, why an item was left. The player's game asks, whatever runs the world answers.
 - `lang.cpp`: the words, in 15 languages: the one the game shows its own text in (`game_language.h`), or `language=` under `[window]` in `autoloot.ini`. `kiln_items.cpp` and `kiln/Companion.cs`: the Kiln page.
 - `layout_table.cpp`, `layout_core.h`: where things are in the game. Almost all of it is found in the game's code at start instead of being a fixed number. What can't be found switches off only the part that needs it, and `autoloot.log` says so.
 
