@@ -125,6 +125,18 @@ While you have a window open, looted gear waits and is salvaged once you close i
 "[b]It waits while you have a screen open[/b] or are in the middle of an action, and catches up after. On a server or in a friend's world this needs the mod in your game too.",
 "[b]Runs next to other mods.[/b] It uses the Greeneye Loader ([i]dbgcore.dll[/i]), which all my mods share.")),
 
+('FAQ', """[b]My server has the mod. What happens to players who don't have it?[/b]
+They can join as usual, and they get auto loot too, because the server does the looting. They start with the server's defaults. If the server has text chat on, they can change their own settings with [i]/loot[/i] in the chat ([i]/loot help[/i] lists the commands). I still recommend the mod for everyone: without it there's no settings window, and Auto Loot doesn't pause while they have a window open, which can interrupt them at a crafting station.
+
+[b]I have the mod, but the server doesn't. Does anything break?[/b]
+No. There's just no auto loot on that server. You loot as in the normal game, and Shift+L tells you there's no answer from the server.
+
+[b]Do my settings come with me to another server?[/b]
+No. Each server keeps them, separately for each player. On a new server you start with its defaults, set it up once, and it remembers you. A friend's world works the same way.
+
+[b]What are the server's defaults, and can I change them?[/b]
+A 5 m radius with loose loot, corpses, bosses and elites on. World chests, plants, smashing and salvaging are off, and it stops at 1000 of an item. To change the radius or what is picked up, stop the server, edit [i]greeneye\\auto-loot\\autoloot.ini[/i] there and start it again. What a player has set for themselves stays."""),
+
 ('Troubleshooting', """If something doesn't work, please post these with your report:
 """ + items(
 "[i]greeneye\\auto-loot\\autoloot.log[/i], from the game or the server that runs the world: what it picked up, and what it left and why.",
