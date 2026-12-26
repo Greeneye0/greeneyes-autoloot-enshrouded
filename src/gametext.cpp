@@ -31,11 +31,20 @@ bool Usable()
 
 bool Read(const uint8_t* ref, char* out, size_t size)
 {
-    uint32_t key = 0x811c9dc5u;
+    uint32_t id = 0x811c9dc5u;
+    __try {
+        for (size_t i = 0; i < 16; ++i) id = (id ^ ref[i]) * 0x1000193u;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        return false;
+    }
+    return ReadId(id, out, size);
+}
+
+bool ReadId(uint32_t id, char* out, size_t size)
+{
     GameText t{"", 0, 0xcbf29ce484222325ull};
     __try {
-        for (size_t i = 0; i < 16; ++i) key = (key ^ ref[i]) * 0x1000193u;
-        reinterpret_cast<GameText* (*)(GameText*, uint32_t)>(A.locaText)(&t, key);
+        reinterpret_cast<GameText* (*)(GameText*, uint32_t)>(A.locaText)(&t, id);
         if (!t.utf8 || !t.len || t.len >= size) return false;
         memcpy(out, t.utf8, t.len);
         out[t.len] = 0;

@@ -2,6 +2,8 @@
 // Polish, Russian, Ukrainian, Turkish, Japanese, Korean, Simplified Chinese, Traditional Chinese,
 // Thai.
 #include <windows.h>
+#include <algorithm>
+#include <cstdio>
 #include <cstring>
 #include "lang.h"
 #include "log.h"
@@ -9,7 +11,7 @@
 namespace lang {
 namespace {
 
-constexpr int kLangs = 15;
+constexpr int kLangs = greeneye::gamelang::kLanguages;
 using Row = const char* [kLangs];
 
 const Row kTable[static_cast<int>(Str::Count)] = {
@@ -809,6 +811,9 @@ const char* const kSteamCodes[kLangs] = {
 char g_override[32] = "";
 int g_lang = 0;
 bool g_decided = false;
+int g_gameLang = -1;       // the language of the game's own text, once seen
+ULONGLONG g_lookAt = 0;    // when that text is looked at next
+unsigned g_version = 1;
 
 int FromCode(const char* code)
 {
@@ -844,24 +849,32 @@ const char* SteamGameLanguage()
     return a ? language(a) : nullptr;
 }
 
+// The ini first, then the game's own text, then (while that can't be read) Steam.
 void Decide()
 {
     if (g_decided)
         return;
-    int forced = FromCode(g_override);
-    if (forced >= 0) {
-        g_lang = forced;
-        g_decided = true;
-        Log("language: %s (autoloot.ini)", kSteamCodes[g_lang]);
-        return;
+    char from[64] = "autoloot.ini";
+    int lang = FromCode(g_override);
+    if (lang < 0 && g_gameLang >= 0) {
+        lang = g_gameLang;
+        strcpy_s(from, "the game's text");
+    } else if (lang < 0) {
+        const char* steam = SteamGameLanguage();
+        if (!steam)
+            return; // ask again next time
+        lang = (std::max)(FromCode(steam), 0);
+        sprintf_s(from, "Steam: %.40s", steam);
     }
-    const char* steam = SteamGameLanguage();
-    if (!steam)
-        return; // ask again next time
-    int fromSteam = FromCode(steam);
-    g_lang = fromSteam >= 0 ? fromSteam : 0;
     g_decided = true;
-    Log("language: %s (game: %s)", kSteamCodes[g_lang], steam);
+    if (lang != g_lang)
+        ++g_version;
+    g_lang = lang;
+    static char logged[96]; // decided again whenever something it goes by changes, mostly to the same
+    char line[96];
+    sprintf_s(line, "language: %s (%s)", kSteamCodes[g_lang], from);
+    if (strcmp(line, logged) != 0)
+        Log("%s", strcpy(logged, line));
 }
 
 } // namespace
@@ -882,9 +895,27 @@ const char* T(Str s)
     return text && *text ? text : row[0];
 }
 
-bool Decided()
+bool FollowGameText(greeneye::gamelang::ReadFn read)
 {
-    return g_decided;
+    const ULONGLONG now = GetTickCount64();
+    if (now < g_lookAt)
+        return false;
+    g_lookAt = now + 2000;
+    const int shown = greeneye::gamelang::Language(read);
+    if (shown < 0 || shown == g_gameLang)
+        return false; // no text up: what it was last still holds
+    const bool changed = g_gameLang >= 0;
+    g_gameLang = shown;
+    g_decided = false;
+    if (changed)
+        ++g_version; // also with a language named in the ini: the game's own words among the mod's
+    return changed;
+}
+
+unsigned Version()
+{
+    Decide();
+    return g_version;
 }
 
 } // namespace lang

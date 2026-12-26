@@ -32,6 +32,7 @@
 #include "window.h"
 #include "arealoot.h"
 #include "filters.h"
+#include "gametext.h"
 #include "itemdb.h"
 #include "lang.h"
 #include "layout_table.h"
@@ -1319,6 +1320,7 @@ void Tick()
             LoadKeys();
             kiln_controls::link.next = 0;
         }
+        if (gametext::Usable() && lang::FollowGameText(&gametext::ReadId)) picker::RenewNames();
     }
     // Never leave a menu swallowing Escape after a missed key-release event.
     if (!g_open && g_captureEscape.load() && frame::Now()>=g_escapeCaptureUntil)

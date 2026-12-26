@@ -1140,6 +1140,13 @@ std::string NameOf(uint32_t item)
     return e.name;
 }
 
+void RenewNames()
+{
+    g_pending.clear();
+    for (Entry& e : g_items) e.name.clear(), g_pending.push_back(e.id);
+    g_sorted = false, g_filterDirty = true;
+}
+
 std::string Snapshot() { return g_snapshot; }
 
 } // namespace picker

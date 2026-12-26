@@ -440,7 +440,9 @@ void PanelInit()
     memcpy(g_chestsRow.desc + 0x68, &all, sizeof(all));
     g_chestsRow.desc[0xc00] = 3;
     // the two limits belong to the switch above them: their names stand further in (the row places the text itself)
-    static const std::string inset = "     ", rarityName = inset + lang::T(Str::RowRarity), levelName = inset + lang::T(Str::RowLevel);
+    static std::string rarityName, levelName; // (the slider keeps a pointer to its name)
+    const std::string inset = "     ";
+    rarityName = inset + lang::T(Str::RowRarity), levelName = inset + lang::T(Str::RowLevel);
     g_rarityRow.Init(rarityName.c_str());
     static std::string words[5]; // the row keeps pointers to them
     for (int i = 0; i < 5; ++i) {
@@ -1098,8 +1100,11 @@ void SetPadNav(const PadNav& nav)
 
 void Draw(const View& view, Changes& changes)
 {
-    if (!g_panelReady)
+    static unsigned words = 0; // the rows keep their texts: made again in another language
+    if (!g_panelReady || words != lang::Version()) {
+        words = lang::Version();
         PanelInit();
+    }
     uint8_t* hints = HintCount();
     if (hints && *hints >= 8)
         *hints = 0;

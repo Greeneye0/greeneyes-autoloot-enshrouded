@@ -1,7 +1,9 @@
 #pragma once
+#include "game_language.h"
 
-// Auto Loot's own text in every language Enshrouded supports. The language follows the game (Steam's game language), or
-// language= in [window] of autoloot.ini (auto, english, german, ...).
+// Auto Loot's own text in every language Enshrouded supports: the one named by language= in [window] of autoloot.ini
+// (english, german, ...), else (auto) the one the game shows its own text in, else, while that can't be read, Steam's
+// game language.
 namespace lang {
 
 enum class Str : int {
@@ -38,10 +40,15 @@ enum class Str : int {
 // The ini's language= value. Call before T.
 void SetOverride(const char* code);
 
-// The text in the current language, decided on the first call that finds it (the override, else Steam once it is up;
-// English until then), so call it from the game's frames, not at load. The pointer stays valid.
+// Looks which language the game shows its own text in, at most every two seconds, so a language picked in its settings is
+// followed while it runs. Call it while the UI is built (the game's text can be read then), in a frame's first pass. True
+// when that language changed: what was read of the game's text before is out of date.
+bool FollowGameText(greeneye::gamelang::ReadFn read);
+
+// The text in the current language (English until the game's text or Steam is up), so call it from the game's frames, not
+// at load. The pointer stays valid.
 const char* T(Str s);
 
-bool Decided(); // T's text no longer changes
+unsigned Version(); // another number whenever the language changed: texts kept from T are to be made again
 
 } // namespace lang

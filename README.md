@@ -43,7 +43,7 @@ Needs the Visual Studio 2022 Build Tools (x64). Python 3 is only for the tools.
 ```
 build.bat              -> bin\loader\auto-loot.dll and mod.json
 build-dev.bat          -> bin-dev\loader\...: test commands included, never ship it
-tests\run.bat          -> the offline tests (crops, lists, limits, salvage rules, window layout)
+tests\run.bat          -> the offline tests (crops, lists, limits, salvage rules, window layout, language)
 kiln\build.ps1         -> the optional Kiln settings page (needs the .NET SDK and Kiln)
 ```
 
@@ -59,7 +59,7 @@ The mod runs in the [Greeneye Loader](https://github.com/Greeneye0/greeneye-load
 - `crop_rule.h`, `growth_data.h`: when a plant is ripe, and what it gives. `salvage.cpp`, `salvage_rule.h`: gear into runes.
 - `window.cpp`, `panel.cpp`, `picker.cpp`: the settings window and the item page, drawn with the game's own interface. `nativeflame.h`: the ring on the ground.
 - `marks.cpp`: the sign on items in the backpack, its key and the key's hint. `finds.h`: the chests and pickups with something found nowhere else.
-- `lang.cpp`: the words, in 15 languages. `kiln_items.cpp` and `kiln/Companion.cs`: the Kiln page.
+- `lang.cpp`: the words, in 15 languages: the one the game shows its own text in (`game_language.h`), or `language=` under `[window]` in `autoloot.ini`. `kiln_items.cpp` and `kiln/Companion.cs`: the Kiln page.
 - `layout_table.cpp`, `layout_core.h`: where things are in the game. Almost all of it is found in the game's code at start instead of being a fixed number. What can't be found switches off only the part that needs it, and `autoloot.log` says so.
 
 ## Thanks
