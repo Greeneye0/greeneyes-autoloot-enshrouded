@@ -1,4 +1,4 @@
-GREENEYE'S AUTOLOOT  -  Enshrouded mod, version 1.4.1
+GREENEYE'S AUTOLOOT  -  Enshrouded mod, version 1.4.2
 ================================================================================
 
 Picks up loot around you on its own: loose drops, the loot on enemy corpses and, if you want,
@@ -256,6 +256,17 @@ THANKS
 
 CHANGES
 -------
+1.4.2
+- Fixed: with the game's own "Auto-collect loose loot" option on, loose items close to you were
+  picked up even if your list leaves them or their limit was reached. Your list and your limits
+  now hold for that option too, also while a window is open. Reported by Felup.
+- With Loose Loot off, that option still picks up everything next to you, as in the game.
+- Holding E still picks up all loose loot next to you, and now also works when nothing but items
+  your list leaves is around.
+- Kiln: the Enable/Disable button is gone from the pause menu. The switch is on the mod's page in
+  Kiln's settings.
+- On a server this needs 1.4.2 there.
+
 1.4.1
 - Fixed: looted gear could be left out of salvaging for good when you opened a window, such as
   your backpack or the map, soon after picking it up. It now waits, and is salvaged once you

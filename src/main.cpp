@@ -18,7 +18,7 @@
 #include "window.h"
 #include "greeneye.h"
 
-#define AL_VERSION "1.4.1"
+#define AL_VERSION "1.4.2"
 
 bool LoadProxyTargets();
 

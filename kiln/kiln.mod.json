@@ -9,7 +9,7 @@
     "id": "auto-loot"
   },
   "apiVersion": "0.2.48",
-  "version": "1.4.1",
+  "version": "1.4.2",
   "entryAssembly": "AutoLootControls.dll",
   "description": "Pick up nearby loot by itself, with a list of items, limits and salvaging.",
   "dependencies": {

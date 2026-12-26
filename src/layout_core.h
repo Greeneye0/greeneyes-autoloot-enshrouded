@@ -251,6 +251,34 @@ inline void Permissions(layout::Table& t, const Code& c)
     A.permissions = t.On(f);
 }
 
+// Who is collecting loose loot: the player, holding the key for it, or the game's own "auto-collect loose loot". The system
+// asks for both itself, as the option alone reaches less far: settings = [context + n]; [settings + flags] & option; if so,
+// key(input = [context + n], AreaLoot).
+inline void Collecting(layout::Table& t, const Code& c)
+{
+    t.Declare("held", "keeping to a player's list while the game's own auto-collect is on");
+    const char* f = "held";
+    constexpr char kAsks[] = "48 8B ?? ?? ?? 00 00 B9 ?? ?? 00 00 66 85 88 ?? ?? 00 00 74 ?? 48 8B ?? ?? ?? 00 00 B2 ?? E8 ?? ?? ?? ?? 84 C0 75 ?? 41 0F 28";
+    uint8_t* at = InBody(t, c, kAsks);
+    auto read = [&](const char* name, int index, int width, uint64_t lo, uint64_t hi) { return t.At(name, f, at, 0, kAsks, index, width, lo, hi); };
+    const uint64_t settings = read("loot.ctx.settings", 3, 4, 8, 0x4000), input = read("loot.ctx.input", 24, 4, 8, 0x4000);
+    t.Check("loot.ctx.settings", settings % 8 == 0, "not a pointer's place");
+    t.Check("loot.ctx.input", input % 8 == 0, "not a pointer's place");
+    A.ctxSettings = settings / 8;
+    A.ctxInput = input / 8;
+    A.settingFlags = read("player.settings.flags", 15, 4, 1, 0x4000);
+    A.settingCollect = read("player.settings.collect", 8, 4, 1, 0x8000);
+    A.inputAreaLoot = uint8_t(read("input.areaLoot", 29, 1, 1, 63));
+    // the game's own names for the two must say the same
+    const uint64_t option = t.Enum("player.settings.collect.name", f, "keen::ecs::PlayerSettingFlags", "AutoCollectLooseLoot");
+    const uint64_t key = t.Enum("input.areaLoot.name", f, "keen::ecs::PlayerInputType", "AreaLoot");
+    t.Check("player.settings.collect", option < 16 && A.settingCollect == uint64_t(1) << option, "the code asks for another option");
+    t.Check("input.areaLoot", A.inputAreaLoot == key, "the code asks for another key");
+    A.inputHeld = at ? t.CallTarget(at + 30) : nullptr;
+    t.Derived("fn.inputHeld", f, A.inputHeld ? int64_t(A.inputHeld - t.Src().base) : -1, "the question for the key is not a call");
+    A.held = t.On(f);
+}
+
 // How entities and their components are stored.
 inline void Entities(layout::Table& t)
 {
@@ -378,6 +406,7 @@ inline void Core(layout::Table& t)
     Entities(t);
     Interactions(t);
     Permissions(t, c);
+    Collecting(t, c);
     Players(t);
     A.reach = t.On("reach");
     A.world = t.On("world");

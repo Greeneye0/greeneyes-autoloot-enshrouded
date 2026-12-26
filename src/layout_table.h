@@ -33,6 +33,9 @@ struct Layout {
     uint64_t ctxPosition, ctxIndex, ctxKnowledge, ctxWriter, ctxPlayers; // slots of the context (0 is the world)
     uint64_t writerFlags, writerQueue;  // the event writer: tick flags, the queue events go into
     uint8_t *entityIdOf, *allocEvent, *knowledgeOps, *component, *lookupType;
+    uint64_t ctxSettings, ctxInput, settingFlags, settingCollect; // the player's settings and keys; "auto-collect loose loot" in the first
+    uint8_t* inputHeld;                 // bool(input, key): is it held
+    uint8_t inputAreaLoot;              // the key that collects loose loot
     uint64_t playerSize, playerMay, playerMayEdit; // ctxPlayers: a record per player id, what they may do, the bit to change the world
     // ---- entities: world -> storage -> a hash map of records; a record's archetype says where its components are ----
     uint64_t worldStorage, entityMap, mapCount, mapBits, mapCapacity, mapIds, mapRecords;
@@ -46,7 +49,7 @@ struct Layout {
     // ---- the host's player slots ----
     uint8_t* receive;                   // the host's chat receiver: it is handed the server
     uint64_t slots, playerSlotSize, playerSlotEntity, playerSlotAccount;
-    bool reach, world, act, players, permissions;
+    bool reach, world, act, players, permissions, held;
 
     // ---- items ----
     uint8_t* itemLookup;                                                      // ItemInfoLookup(id, database)

@@ -5,7 +5,8 @@
 //   per candidate: d = max(0, dist - 0.5 * item size); d <= 3.5 m and line of sight, then if
 //   collecting and d <= 3.5 m (1.75 m in one state): d >= 0.5 -> pull the item toward the
 //   player, else -> LootInteractionEvent with bypass (the pickup).
-// collecting = whether interact was held long enough, passed in edx.
+// collecting = whether interact was held long enough, or the player has the game's own "auto-collect loose loot" on, and the
+// system saw something to collect the tick before; passed in edx. (With the option alone the reach is the 1.75 m.)
 //
 // Each float comes from a shared constant, so instead of changing those, the box and radius
 // loads in this function are redirected to our own values. The 0.5 also sizes the item, so it
@@ -39,6 +40,7 @@
 #include "break_rule.h"
 #include "breakables.h"
 #include "chat.h"
+#include "collect_rule.h"
 #include "ecs.h"
 #include "crop_rule.h"
 #include "finds.h"
@@ -882,10 +884,110 @@ void LogPickups(uint64_t* ctx, float r)
 SpatialQueryFn g_systemQuery = nullptr; // what the loot system's call goes to
 constexpr float kHandReach = 3.5f;      // the game's own reach
 
+#ifdef AL_DEV
+// collect-test.txt next to autoloot.ini, read once a second, so it can be there before the world is: words "option" (as if
+// the player had the game's own auto-collect on: its bit in the world, never in the game's settings), "leave" (as if every
+// loose item were left by the list), "old" (by hand = the game's own yes, as until 1.4.1), "joined" (this player's copy of
+// the world runs as on somebody else's server), "key" (as if E were held), "hand <meters>" (what counts as within the game's
+// own reach), "radius <meters>" (loose items only), "stand <x> <y> <z>" (the loose loot pass alone, as if the player stood
+// there; nobody moves), "wanted <entity>" (with "leave": all but this one), "list" (what lies within 300 m, once).
+struct CollectTest {
+    std::atomic<bool> any{false}, option{false}, leave{false}, old{false}, joined{false}, key{false};
+    std::atomic<float> hand{kHandReach}, radius{0};
+    std::atomic<bool> stand{false}, list{false};
+    std::atomic<uint32_t> wanted{0};
+    int64_t place[3]{};
+    std::atomic<ULONGLONG> at{0};
+
+    void Read()
+    {
+        const ULONGLONG now = GetTickCount64();
+        if (now - at.load() < 1000) return;
+        at = now;
+        char text[256] = {};
+        FILE* file = _fsopen(greeneye::DataPath("collect-test.txt"), "rb", _SH_DENYNO);
+        if (file) fread(text, 1, sizeof(text) - 1, file), fclose(file);
+        static char last[256] = {};
+        if (!strcmp(text, last)) return;
+        strcpy_s(last, text);
+        option = strstr(text, "option") != nullptr, leave = strstr(text, "leave") != nullptr;
+        old = strstr(text, "old") != nullptr, joined = strstr(text, "joined") != nullptr;
+        const char* meters = strstr(text, "hand ");
+        hand = meters ? static_cast<float>(atof(meters + 5)) : kHandReach;
+        const char* wide = strstr(text, "radius ");
+        radius = wide ? static_cast<float>(atof(wide + 7)) : 0;
+        key = strstr(text, "key") != nullptr, list = strstr(text, "list") != nullptr;
+        const char* only = strstr(text, "wanted ");
+        wanted = only ? strtoul(only + 7, nullptr, 10) : 0;
+        const char* there = strstr(text, "stand ");
+        float at3[3] = {};
+        stand = false;
+        if (there && sscanf_s(there + 6, "%f %f %f", &at3[0], &at3[1], &at3[2]) == 3) {
+            for (int i = 0; i < 3; ++i) place[i] = static_cast<int64_t>(at3[i] * 4294967296.0);
+            stand = true;
+        }
+        any = text[0] != 0;
+        Log("collect test: '%s'", text);
+    }
+    void Say(bool hosted, const collect::Asked& a, const char* what, uint64_t loose, uint64_t shown) const // when it changes
+    {
+        static std::string last[2];
+        char line[256];
+        snprintf(line, sizeof(line), "%s world: the game says %d, option %d, key %d%s -> %s; %llu loose around, %llu shown to the game", hosted ? "host's" : "player's",
+                 a.collecting, a.option, a.key, a.known ? "" : " (not known)", what, static_cast<unsigned long long>(loose), static_cast<unsigned long long>(shown));
+        if (last[hosted] == line) return;
+        last[hosted] = line;
+        Log("collect test: %s", line);
+    }
+} g_collectTest;
+float HandReach() { return g_collectTest.hand; }
+float LooseRadius(const Judge& judge) { return g_collectTest.radius > 0 ? g_collectTest.radius.load() : judge.how.Meters(); }
+#else
+constexpr float HandReach() { return kHandReach; }
+float LooseRadius(const Judge& judge) { return judge.how.Meters(); }
+#endif
+
+// The player's setting and key, both in the context the loot system runs with.
+collect::Asked WhoCollects(uint64_t* ctx, char collecting)
+{
+    collect::Asked asked{collecting != 0, false, false, false};
+    if (!A.held) return asked;
+    const auto* settings = reinterpret_cast<const uint8_t*>(ctx[A.ctxSettings]);
+    const void* input = reinterpret_cast<const void*>(ctx[A.ctxInput]);
+    if (!settings || !input) return asked;
+#ifdef AL_DEV
+    static std::atomic<bool> mine{false}; // the test's bit, to be taken out again
+    auto& flags = *reinterpret_cast<uint16_t*>(const_cast<uint8_t*>(settings) + A.settingFlags);
+    if (g_collectTest.option && !(flags & A.settingCollect)) flags |= static_cast<uint16_t>(A.settingCollect), mine = true;
+    else if (!g_collectTest.option && mine.exchange(false)) flags &= static_cast<uint16_t>(~A.settingCollect);
+    if (g_collectTest.key) { // {blocked, down}, a bit for each key
+        auto* keys = reinterpret_cast<uint64_t*>(ctx[A.ctxInput]);
+        keys[0] &= ~(1ull << A.inputAreaLoot), keys[1] |= 1ull << A.inputAreaLoot;
+    }
+    // The game asked before the test had its say: its own question once more (settings, player state, keys).
+    if (g_collectTest.option || g_collectTest.key) {
+        int32_t rel;
+        memcpy(&rel, A.collectCall + 1, 4);
+        asked.collecting = reinterpret_cast<bool (*)(const void*, const void*, const void*)>(A.collectCall + 5 + rel)(settings, reinterpret_cast<const void*>(ctx[0x298 / 8]), input);
+    }
+#endif
+    asked.option = (*reinterpret_cast<const uint16_t*>(settings + A.settingFlags) & A.settingCollect) != 0;
+    asked.key = reinterpret_cast<bool (*)(const void*, uint8_t)>(A.inputHeld)(input, A.inputAreaLoot);
+    asked.known = true;
+#ifdef AL_DEV
+    if (g_collectTest.old) asked.known = false;
+#endif
+    return asked;
+}
+
 struct Pass { // the loot system running for one player, with auto loot on for them
     uint64_t* ctx;
     const Judge* judge;
     bool byHand; // they hold E: what is within the game's own reach is theirs to take
+    bool option; // Auto Loot itself waits: the game's own "auto-collect loose loot" at work, with the game's own reach
+#ifdef AL_DEV
+    collect::Asked asked;
+#endif
 };
 thread_local const Pass* t_pass = nullptr;
 
@@ -915,10 +1017,18 @@ filters::Piece LoosePiece(uint64_t* ctx, uint32_t entity, uint32_t item)
     return {c[A.pickupLevel], c[A.pickupRarity], salvage::Available() && itemdb::Salvageable(item)};
 }
 
+bool LooseWanted(const Judge& judge, uint64_t* ctx, uint32_t entity, uint32_t item)
+{
+#ifdef AL_DEV
+    if (g_collectTest.leave) return entity == g_collectTest.wanted.load();
+#endif
+    return judge.Takes(item, LoosePiece(ctx, entity, item));
+}
+
 void DropUnwanted(QueryList* list, const Pass& pass)
 {
     uint64_t kept = 0;
-    const float radius = pass.judge->how.Meters();
+    const float radius = LooseRadius(*pass.judge);
     const uint64_t n = list->capacity && list->count > list->capacity ? list->capacity : list->count;
     for (uint64_t i = 0; i < n; ++i) {
         uint8_t* row = list->data + i * 16;
@@ -927,10 +1037,16 @@ void DropUnwanted(QueryList* list, const Pass& pass)
         memcpy(&entity, row, 4);
         memcpy(&distanceSquared, row + 4, 4);
         const uint32_t item = entity ? LooseItem(pass.ctx, entity) : 0;
-        const bool inReach = pass.byHand && distanceSquared <= (kHandReach + 0.5f) * (kHandReach + 0.5f);
+        if (pass.option) {
+            if (entity && !LooseWanted(*pass.judge, pass.ctx, entity, item)) continue;
+            if (kept != i) memcpy(list->data + kept * 16, row, 16);
+            ++kept;
+            continue;
+        }
+        const bool inReach = pass.byHand && distanceSquared <= (HandReach() + 0.5f) * (HandReach() + 0.5f);
         if (!inReach && !(distanceSquared <= radius * radius)) continue; // the search is a box: its corners lie outside the circle
         if (!inReach && entity && InBaseLeftAlone(pass.ctx, *pass.judge, entity)) continue;
-        const bool takes = pass.judge->Takes(item, LoosePiece(pass.ctx, entity, item));
+        const bool takes = LooseWanted(*pass.judge, pass.ctx, entity, item);
         if (item && takes && pass.judge->rules->salvage.on && distanceSquared <= radius * radius) salvage::Taking(pass.ctx, pass.judge->account, item, 0);
         if (item && !takes && distanceSquared <= g_near * g_near) NoteLeft(*pass.judge, item);
         if (!inReach && entity && !takes) continue;
@@ -938,6 +1054,9 @@ void DropUnwanted(QueryList* list, const Pass& pass)
         ++kept;
     }
     list->count = kept;
+#ifdef AL_DEV
+    if (g_collectTest.any) g_collectTest.Say(ServerWorld(pass.ctx), pass.asked, pass.option ? "the option, by the list" : pass.byHand ? "by hand" : "by the list", n, kept);
+#endif
 }
 
 void DropUnwantedGuarded(QueryList* list, const Pass& pass)
@@ -1187,7 +1306,7 @@ int TakePickups(uint64_t* ctx, const Judge& judge, uint32_t player, const float*
             if (!g_stuckPickups.Seen(entity, now))
                 continue;
         }
-        if (!judge.Takes(item, LoosePiece(ctx, entity, item)) || AlreadyTaken(ctx, entity))
+        if (!LooseWanted(judge, ctx, entity, item) || AlreadyTaken(ctx, entity))
             continue;
         ++wanted;
         uint16_t tries = 0;
@@ -2463,6 +2582,76 @@ struct CostOf {
 };
 #endif
 
+#ifdef AL_DEV
+// "stand": nothing solid is loaded that far from the player, so the game's line of sight says "unknown" there (0) and
+// leaves everything lying. For the test it is clear (4). The game of 2026-12-15 only; anything else: no hook.
+using SightFn = uint8_t* (*)(uint8_t* out, void* from, void* to, void* how);
+SightFn g_originalSight = nullptr;
+std::atomic<DWORD> g_sightTest{0}; // the thread of the pass "as if standing there"
+uint8_t* SightHook(uint8_t* out, void* from, void* to, void* how)
+{
+    uint8_t* result = g_originalSight(out, from, to, how);
+    if (g_sightTest.load() != GetCurrentThreadId()) return result;
+    static std::atomic<uint32_t> said{0};
+    const uint32_t bit = 1u << (out[0] & 31);
+    if (!(said.fetch_or(bit) & bit)) Log("collect test: line of sight there: %u", out[0]);
+    out[0] = 4;
+    return result;
+}
+void HookSight()
+{
+    if (A.system != reinterpret_cast<uint8_t*>(GetModuleHandleW(nullptr)) + 0x2f4b80) return;
+    uint8_t* at = A.system - 0x2f4b80 + 0xea9e20;
+    static const uint8_t kStart[] = {0x48, 0x8b, 0xc4, 0x48, 0x89, 0x58, 0x08, 0x4c, 0x89, 0x40, 0x18, 0x48, 0x89, 0x50, 0x10};
+    uint8_t there[sizeof(kStart)];
+    if (const GreeneyeHost* host = greeneye::Host()) host->read(at, there, sizeof(there)); // as it was before any hook
+    else memcpy(there, at, sizeof(there));
+    if (!memcmp(there, kStart, sizeof(kStart))) g_originalSight = reinterpret_cast<SightFn>(InstallHook(at, reinterpret_cast<void*>(&SightHook), sizeof(kStart), kStart, sizeof(kStart)));
+    Log("collect test: line of sight %s", g_originalSight ? "hooked" : "not hooked");
+}
+void ListLoose(uint64_t* ctx)
+{
+    const auto* pos = reinterpret_cast<const int64_t*>(ctx[A.ctxPosition]);
+    if (!pos || !g_collectTest.list.exchange(false)) return;
+    const float at[3] = {pos[0] * 2.3283064e-10f, pos[1] * 2.3283064e-10f, pos[2] * 2.3283064e-10f};
+    constexpr float r = 300;
+    alignas(16) float box[8] = {at[0] - r, at[1] - r, at[2] - r, 0, at[0] + r, at[1] + r, at[2] + r, 0};
+    static uint8_t entries[4096 * 16];
+    QueryList found{entries, 0, 4096, nullptr, 0};
+    g_spatialQuery(reinterpret_cast<void*>(ctx[0]), &found, reinterpret_cast<void*>(ctx[A.ctxIndex]), box, A.pickupType, 0);
+    struct Thing { uint32_t entity, item; float p[3]; };
+    std::vector<Thing> things;
+    for (uint64_t i = 0; i < std::min<uint64_t>(found.count, 4096); ++i) {
+        Thing t{};
+        memcpy(&t.entity, entries + i * 16, 4);
+        const int64_t* p = t.entity ? PlaceOf(ctx, t.entity) : nullptr;
+        if (!p) continue;
+        for (int k = 0; k < 3; ++k) t.p[k] = p[k] * 2.3283064e-10f;
+        t.item = LooseItem(ctx, t.entity);
+        things.push_back(t);
+    }
+    Log("collect test: %llu loose items within %.0f m, %zu placed", static_cast<unsigned long long>(found.count), r, things.size());
+    auto away = [&](const Thing& t) { const float d[3] = {t.p[0] - at[0], t.p[1] - at[1], t.p[2] - at[2]}; return sqrtf(d[0] * d[0] + d[1] * d[1] + d[2] * d[2]); };
+    std::sort(things.begin(), things.end(), [&](const Thing& a, const Thing& b) { return away(a) < away(b); });
+    for (size_t i = 0; i < std::min<size_t>(things.size(), 40); ++i) {
+        char name[96] = "?";
+        itemdb::DebugName(things[i].item, name, sizeof(name));
+        Log("collect test: near %.1f m e%u item %u %s at %.2f %.2f %.2f", away(things[i]), things[i].entity, things[i].item, name, things[i].p[0], things[i].p[1], things[i].p[2]);
+    }
+    int said = 0;
+    for (const Thing& a : things) {
+        int near4 = 0;
+        for (const Thing& b : things) {
+            const float d[3] = {a.p[0] - b.p[0], a.p[1] - b.p[1], a.p[2] - b.p[2]};
+            near4 += &a != &b && d[0] * d[0] + d[1] * d[1] + d[2] * d[2] < 9;
+        }
+        char name[96] = "?";
+        itemdb::DebugName(a.item, name, sizeof(name));
+        if (near4 >= 2 && ++said <= 60) Log("collect test: e%u item %u %s at %.2f %.2f %.2f, %d more within 3 m", a.entity, a.item, name, a.p[0], a.p[1], a.p[2], near4);
+    }
+}
+#endif
+
 void SystemBody(uint64_t* ctx, char collecting)
 {
 #ifdef AL_DEV
@@ -2471,6 +2660,19 @@ void SystemBody(uint64_t* ctx, char collecting)
     const bool hosted = HostedWorld(ctx);
     if (hosted)
         g_lastRun = GetTickCount64();
+#ifdef AL_DEV
+    g_collectTest.Read();
+    if (g_collectTest.any) { // the game's system goes home at once in a world of kind 1
+        static std::atomic<uint32_t> kinds{0};
+        const uint32_t kind = *(*reinterpret_cast<uint8_t**>(ctx[0]) + 0xa1), bit = 1u << (kind & 7) << (hosted ? 0 : 8);
+        if (!(kinds.fetch_or(bit) & bit)) Log("collect test: the loot system runs in %s world, of kind %u", hosted ? "the host's" : "the player's own copy of the", kind);
+    }
+    if (!hosted && g_collectTest.joined) {
+        WhoCollects(ctx, collecting); // (the test's bit)
+        RunGame(ctx, collecting, 0);
+        return;
+    }
+#endif
     // On somebody else's server this game only predicts what the server will do, and the server alone knows the player's
     // list, the limits and whether it runs Auto Loot at all: the game's own prediction, nothing of ours.
     if (!hosted && GetTickCount64() - g_lastRun.load() >= 2000) {
@@ -2487,6 +2689,13 @@ void SystemBody(uint64_t* ctx, char collecting)
     }
     if (hosted) stock::Step(ctx);
 #ifdef AL_DEV
+    if (hosted) ListLoose(ctx);
+    struct Elsewhere { // the pass's place, put back when it is over
+        uint64_t* slot = nullptr;
+        uint64_t old = 0;
+        ~Elsewhere() { if (slot) *slot = old, g_sightTest = 0; }
+    } elsewhere;
+    if (hosted && g_collectTest.stand) elsewhere.slot = &ctx[A.ctxPosition], elsewhere.old = ctx[A.ctxPosition], ctx[A.ctxPosition] = reinterpret_cast<uint64_t>(g_collectTest.place), g_sightTest = GetCurrentThreadId();
     if (hosted && g_lookAtCrops.load()) LookAtCrops(ctx);
     if (hosted) LookAtChests(ctx), LookAtReach(ctx), LookAtFinds(ctx);
 #endif
@@ -2507,11 +2716,32 @@ void SystemBody(uint64_t* ctx, char collecting)
     const auto rules = lists::Of(account);
     const filters::Looting how = filters::With(rules->choices, lists::Usual());
     const bool off = OptedOut(account) || (A.permissions && !(may & A.playerMayEdit));
-    const bool busy = Paused(account) || (hosted && stock::Counting(reinterpret_cast<const void*>(ctx[0])));
+    const collect::Asked asked = WhoCollects(ctx, collecting);
+#ifdef AL_DEV
+    collecting = asked.collecting;
+#endif
+    const bool counting = hosted && stock::Counting(reinterpret_cast<const void*>(ctx[0]));
+    const bool busy = Paused(account) || counting;
     const bool wants = !off && !busy && (how.on[filters::kBases] || !InBase(ctx));
     if (hosted) salvage::Tick(ctx, player, account, off ? salvage::Turn::Never : busy ? salvage::Turn::Wait : salvage::Turn::Now, *rules);
     if (!wants || !(how.on[filters::kLoose] || how.on[filters::kCorpses] || how.on[filters::kHarvestables] || how.on[filters::kChests] || how.on[filters::kBreak])) {
-        RunGame(ctx, collecting, 0);
+        // The game's own auto-collect goes on without Auto Loot; the player's list and limits hold for it all the same.
+        const auto alone = off ? collect::Alone::AsEver : collect::WhileWaiting(asked, how.on[filters::kLoose], counting);
+        if (alone == collect::Alone::ByList) {
+            const auto judge = lists::JudgeFor(ctx, account, player);
+            Pass pass{ctx, judge.get(), false, true};
+#ifdef AL_DEV
+            pass.asked = asked;
+#endif
+            t_pass = &pass;
+            RunGame(ctx, collecting, 0);
+            t_pass = nullptr;
+        } else {
+            RunGame(ctx, alone == collect::Alone::Nothing ? 0 : collecting, 0);
+#ifdef AL_DEV
+            if (g_collectTest.any) g_collectTest.Say(hosted, asked, off ? "off: as in the game" : counting ? "counting: the option waits" : "waiting: as in the game", 0, 0);
+#endif
+        }
         return;
     }
     const auto judge = lists::JudgeFor(ctx, account, player);
@@ -2520,13 +2750,19 @@ void SystemBody(uint64_t* ctx, char collecting)
 #endif
     if (judge->how.on[filters::kLoose]) {
         LogPickupsGuarded(ctx, judge->how.Meters());
-        const Pass pass{ctx, judge.get(), collecting != 0};
+        Pass pass{ctx, judge.get(), collect::ByHand(asked), false};
+#ifdef AL_DEV
+        pass.asked = asked;
+#endif
         t_pass = &pass;
-        RunGame(ctx, 1, judge->how.Meters());
+        RunGame(ctx, 1, LooseRadius(*judge));
         t_pass = nullptr;
     } else {
         RunGame(ctx, collecting, 0);
     }
+#ifdef AL_DEV
+    if (g_collectTest.stand) return;
+#endif
     if (!g_extrasFaulted && A.act) Extras(ctx, &judge);
 }
 
@@ -2611,6 +2847,9 @@ bool Init()
     g_allocEvent = reinterpret_cast<AllocEventFn>(A.allocEvent);
     g_knowledgeOps = reinterpret_cast<KnowledgeOpsFn>(A.knowledgeOps);
     if (A.world)
+#ifdef AL_DEV
+        HookSight();
+#endif
         g_originalSystem = static_cast<SystemFn>(InstallHook(A.system, reinterpret_cast<void*>(&SystemHook), 12));
     if (!g_originalSystem)
         Log("arealoot: only the game's own pickup, with one radius for everyone: the rest is new to the mod in this game version");
