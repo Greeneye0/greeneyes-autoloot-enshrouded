@@ -84,7 +84,7 @@ Shift+L opens them (controller: hold LB and press B). Point at a setting, and th
 [*][b]Loose Loot[/b], [b]Corpses[/b], [b]Bosses and Elites[/b]: on at first.[/*]
 [*][b]World Chests[/b], [b]Smash Objects[/b] and [b]Harvestables[/b]: off at first.[/*]
 [*][b]Quest Finds[/b]: off at first. Quest objects, collectibles and one-of-a-kind finds are left for you, also in chests. Some quests are only offered while you haven't found their object yet, so taking it early can cost you the quest.[/*]
-[*][b]Inside Bases[/b]: Off leaves everything inside building zones alone. Harvest Similar does too, until you harvest a plant there by hand: then all ripe ones of the same kind within your radius follow, even with Harvestables off. Your list and limits count. On a server this needs version 1.5.0 there.[/*]
+[*][b]Inside Bases[/b]: Off leaves everything inside building zones alone. Harvest Similar does too, until you harvest a plant there by hand: then all ripe ones of the same kind within your radius follow, even with Harvestables off. The same goes for milk, eggs and wool from tame animals. Your list and limits count. On a server this needs version 1.5.1 there.[/*]
 [*][b]Salvage Gear[/b], [b]Highest Rarity[/b], [b]Highest Level[/b]: see Salvaging.[/*]
 [*][b]Items and Limits[/b]: your list, see below.[/*]
 [/list]
@@ -201,9 +201,10 @@ Something stays on the ground? Look at Items and Limits first: it may be at its 
 [*][b]Lomack[/b], for helping test. Thank you![/*]
 [*][b]FWSWBN[/b] and [b]hynotes[/b], for the idea to smash barrels and furniture.[/*]
 [*][b]hynotes[/b], for the idea to salvage what is already in the backpack.[/*]
-[*][b]JoteRuso[/b], for the idea to harvest the rest of a crop after the first one by hand.[/*]
+[*][b]JoteRuso[/b], for the idea to harvest the rest of a crop after the first one by hand, and to do the same with animals.[/*]
 [*][b]AM1908[/b], for the quest that auto looting could break, and the ideas for chests.[/*]
 [*][b]hshemaleh[/b], for reporting that the language set in the game was ignored.[/*]
+[*][b]sneh0nja[/b], for reporting loot that stayed behind on corpses.[/*]
 [*][b]cw[/b], for the plant list of [url=https://www.nexusmods.com/enshrouded/mods/170]Auto Loot Plus[/url] (MIT License), which tells wild plants from planted ones.[/*]
 [/list]
 
@@ -232,7 +233,13 @@ They all run on the Greeneye Loader, so they install side by side.
 
 The last 10 versions, newest first.
 
-[b]1.5.0[/b]
+[b]1.5.1[/b]
+[list]
+[*]New: Harvest Similar works with tame animals too. Collect milk, eggs or wool from one in your base by hand, and the others that give the same follow. Suggested by JoteRuso.[/*]
+[*]Fixed: loot could stay behind on corpses. When the first items on one were at their limit or on your list, the rest was never looked at. Reported by sneh0nja.[/*]
+[*]Fixed: with plants that stay and grow back after the harvest, Harvest Similar took only the one you harvested yourself. Now the other ripe ones of its kind follow there too. In the normal game, planted hazelnut, coffee, date, coconut and banana are such plants. Reported by JoteRuso.[/*]
+[*]On a server, all of this needs 1.5.1 there.[/*]
+[/list][b]1.5.0[/b]
 [list]
 [*]New: Inside Bases has a third choice, Harvest Similar. Harvest one plant in your base by hand, and all ripe ones of the same kind within your radius are harvested too. Everything else in your base stays as it is. Suggested by JoteRuso.[/*]
 [*]New: Salvage Gear has a third choice, Backpack Too. It also salvages the other gear in your backpack that fits your salvage limits. What you wear, what is on your action bars, and what you marked with U, or with K in Quick Deposit, stays. Suggested by hynotes.[/*]

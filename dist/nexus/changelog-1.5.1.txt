@@ -1,0 +1,4 @@
+New: Harvest Similar works with tame animals too. Collect milk, eggs or wool from one in your base by hand, and the others that give the same follow. Suggested by JoteRuso.
+Fixed: loot could stay behind on corpses. When the first items on one were at their limit or on your list, the rest was never looked at. Reported by sneh0nja.
+Fixed: with plants that stay and grow back after the harvest, Harvest Similar took only the one you harvested yourself. Now the other ripe ones of its kind follow there too. In the normal game, planted hazelnut, coffee, date, coconut and banana are such plants. Reported by JoteRuso.
+On a server, all of this needs 1.5.1 there.

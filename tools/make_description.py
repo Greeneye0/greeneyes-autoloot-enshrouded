@@ -82,7 +82,7 @@ Coming from the normal install? Leave the [i]greeneye[/i] folder where it is, so
 "[b]Loose Loot[/b], [b]Corpses[/b], [b]Bosses and Elites[/b]: on at first.",
 "[b]World Chests[/b], [b]Smash Objects[/b] and [b]Harvestables[/b]: off at first.",
 "[b]Quest Finds[/b]: off at first. Quest objects, collectibles and one-of-a-kind finds are left for you, also in chests. Some quests are only offered while you haven't found their object yet, so taking it early can cost you the quest.",
-"[b]Inside Bases[/b]: Off leaves everything inside building zones alone. Harvest Similar does too, until you harvest a plant there by hand: then all ripe ones of the same kind within your radius follow, even with Harvestables off. Your list and limits count. On a server this needs version 1.5.0 there.",
+"[b]Inside Bases[/b]: Off leaves everything inside building zones alone. Harvest Similar does too, until you harvest a plant there by hand: then all ripe ones of the same kind within your radius follow, even with Harvestables off. The same goes for milk, eggs and wool from tame animals. Your list and limits count. On a server this needs version 1.5.1 there.",
 "[b]Salvage Gear[/b], [b]Highest Rarity[/b], [b]Highest Level[/b]: see Salvaging.",
 "[b]Items and Limits[/b]: your list, see below.") + "\n" + pic('1798104674-54220713')),
 
@@ -150,9 +150,10 @@ Something stays on the ground? Look at Items and Limits first: it may be at its 
 "[b]Lomack[/b], for helping test. Thank you!",
 "[b]FWSWBN[/b] and [b]hynotes[/b], for the idea to smash barrels and furniture.",
 "[b]hynotes[/b], for the idea to salvage what is already in the backpack.",
-"[b]JoteRuso[/b], for the idea to harvest the rest of a crop after the first one by hand.",
+"[b]JoteRuso[/b], for the idea to harvest the rest of a crop after the first one by hand, and to do the same with animals.",
 "[b]AM1908[/b], for the quest that auto looting could break, and the ideas for chests.",
 "[b]hshemaleh[/b], for reporting that the language set in the game was ignored.",
+"[b]sneh0nja[/b], for reporting loot that stayed behind on corpses.",
 "[b]cw[/b], for the plant list of [url=https://www.nexusmods.com/enshrouded/mods/170]Auto Loot Plus[/url] (MIT License), which tells wild plants from planted ones.")),
 ]
 

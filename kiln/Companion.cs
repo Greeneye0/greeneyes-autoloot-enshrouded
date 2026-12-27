@@ -39,7 +39,7 @@ public sealed class LootingOptions
     [Comment("Off: Leaves everything inside bases alone, such as your farm.\nOn: Works inside bases too.\nFor something in between, see Harvest Similar.")]
     [PreviewImage("previews/bases.png")]
     public bool InsideBases { get; set; } = true;
-    [Comment("Off: You harvest everything in bases yourself.\nOn: When you harvest a plant in a base by hand, all ripe ones of the same kind within your radius are harvested too, even with Harvestables off. Your item list and limits apply.\nOnly matters while Inside Bases is off.")]
+    [Comment("Off: You harvest everything in bases yourself.\nOn: When you harvest a plant in a base by hand, all ripe ones of the same kind within your radius are harvested too, even with Harvestables off. The same goes for milk, eggs and wool from tame animals. Your item list and limits apply.\nOnly matters while Inside Bases is off.")]
     [PreviewImage("previews/harvest-similar.png")]
     public bool HarvestSimilar { get; set; } = false;
     [Comment("Leaves gear below this item level where it is. If your salvage settings would turn it into runes, it is picked up and salvaged instead.\n0: Picks up gear of any level.")]

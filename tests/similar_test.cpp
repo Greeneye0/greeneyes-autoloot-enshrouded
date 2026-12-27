@@ -62,6 +62,15 @@ int main()
         Check(!Same(wild(1, twigs, 2), wild(2, fiber, 2)) && !Same(wild(1, twigs, 2), wild(2, one, 1)), "it gives something else");
         Check(!Same(wild(1, nullptr, 0), wild(2, nullptr, 0)) && Same(wild(1, nullptr, 0), wild(1, nullptr, 0)), "of unknown ones, only the very same");
         Check(Same(wild(1, nullptr, 0, 9), wild(2, nullptr, 0, 9)) && !Same(wild(1, nullptr, 0, 9), wild(2, nullptr, 0, 8)) && !Same(wild(1, one, 1, 1), wild(2, one, 1)), "mushrooms by the item");
+        auto animal = [&](uint8_t id, const uint32_t* yields) {
+            Kind k = wild(id, yields, 1);
+            k.animal = true;
+            return k;
+        };
+        const uint32_t milk[] = {7}, eggs[] = {8}, feathers[] = {9};
+        Check(Same(animal(1, milk), animal(2, milk)), "a goat tamed out there and one put down in the base");
+        Check(!Same(animal(1, milk), animal(3, eggs)), "a goat brings in no turkey");
+        Check(!Same(animal(4, feathers), wild(5, feathers, 1)) && !Same(wild(5, feathers, 1), animal(4, feathers)), "a bird no feathers that lie about, nor the other way round");
         Kind planted = wild(3, twigs, 2);
         planted.wild = false;
         Check(!Same(planted, wild(1, twigs, 2)) && !Same(wild(1, twigs, 2), planted), "a planted shrub brings in no wild bush, nor the other way round");
@@ -70,8 +79,9 @@ int main()
         Watch w;
         auto look = [&](std::initializer_list<std::pair<uint32_t, uint32_t>> things) {
             std::set<uint32_t> news;
+            uint32_t before = 0;
             for (const auto& [entity, accepted] : things)
-                if (w.See(entity, accepted)) news.insert(entity);
+                if (w.See(entity, accepted, 1, before)) news.insert(entity);
             w.Done();
             return news;
         };
@@ -84,17 +94,26 @@ int main()
         Check(look({{30, 0}}).empty() && look({{30, 6}}) == std::set<uint32_t>{30}, "a new thing with the old number");
         w.Forget();
         Check(look({{30, 9}}).empty(), "after a break");
+        uint32_t before = 0;
+        Check(w.See(30, 10, 2, before) && before == 1, "a tree that is empty in the same moment: what it offered before");
+        w.Done();
+        Check(!w.See(40, 1, 5, before = 0) && before == 0, "nothing is known of a new one");
     }
     { // how long
         Request r;
         r.asked = 1000;
-        Check(Next(r, false, 1100) == Step::Wait && !r.began, "their own first");
-        Check(Next(r, false, 1000 + kHarvestMs) == Step::Wait && Next(r, false, 1001 + kHarvestMs) == Step::Drop, "broken off: nothing else is touched");
-        Check(Next(r, true, 3000) == Step::Work && Next(r, true, 3000 + kWorkMs) == Step::Work && Next(r, true, 3001 + kWorkMs) == Step::Drop, "then the others, for a while");
+        Check(Next(r, 1100) == Step::Wait && !r.began, "their own first");
+        Check(Next(r, 1000 + kHarvestMs) == Step::Wait && Next(r, 1001 + kHarvestMs) == Step::Drop, "broken off: nothing else is touched");
+        r.taken = true;
+        Check(Next(r, 3000) == Step::Work && Next(r, 3000 + kWorkMs) == Step::Work && Next(r, 3001 + kWorkMs) == Step::Drop, "then the others, for a while");
         Request late;
-        late.asked = 1000;
-        Check(Next(late, true, 60000) == Step::Work, "a window was open meanwhile");
-        Check(Next(late, false, 60100) == Step::Work, "harvested is harvested: the fruit grew back");
+        late.asked = 1000, late.taken = true;
+        Check(Next(late, 60000) == Step::Work, "a window was open meanwhile");
+    }
+    { // when their own is harvested (there, offered, about to go, with something to harvest)
+        Check(!Harvested(true, true, false, true), "it stands there as before");
+        Check(Harvested(false, false, false, false) && Harvested(true, false, false, true) && Harvested(true, true, true, true), "a crop: gone, no longer offered, or about to go");
+        Check(Harvested(true, true, false, false), "a fruit tree stays, still offered, and says Regrowing; an animal can be petted again");
     }
     { // several
         std::vector<Request> all;

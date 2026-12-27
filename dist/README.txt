@@ -1,4 +1,4 @@
-GREENEYE'S AUTOLOOT  -  Enshrouded mod, version 1.5.0
+GREENEYE'S AUTOLOOT  -  Enshrouded mod, version 1.5.1
 ================================================================================
 
 Picks up loot around you on its own: loose drops, the loot on enemy corpses and, if you want,
@@ -89,7 +89,10 @@ admin. Point at a setting and the right side says what it does, how it is set an
   harvest a plant there by hand: then all ripe ones of the same kind within your radius are
   harvested as well. Pick one corn, and the corn around you comes along, but not the flax beside
   it. This works with Harvestables off, and your item list and limits apply. Young plants stay
-  in the ground. On works as everywhere else.
+  in the ground. The same goes for tame animals: collect milk from one goat, and the other goats
+  within your radius that have milk to give follow. It works for eggs, wool, feathers, bristles
+  and scales too. The game lets you collect from an animal only within 32 meters, so with a larger
+  radius the ones farther away stay as they are. On works as everywhere else.
 - Salvage Gear, Highest Rarity, Highest Level: see SALVAGING below.
 - Items and Limits: see below.
 
@@ -264,7 +267,9 @@ THANKS
 - cw, for the wild plant list of Auto Loot Plus.
 - FWSWBN and hynotes, for the idea to smash barrels and furniture.
 - hynotes, for the idea to salvage what is already in the backpack.
-- JoteRuso, for the idea to harvest the rest of a crop after the first one by hand.
+- JoteRuso, for the idea to harvest the rest of a crop after the first one by hand, and to do the
+  same with animals.
+- sneh0nja, for reporting loot that stayed behind on corpses.
 - AM1908, for the quest that auto looting could break, and the ideas for chests.
 - hshemaleh, for reporting that the language set in the game was ignored.
 - The players who wrote what they would like an auto loot mod to do.
@@ -272,6 +277,16 @@ THANKS
 
 CHANGES
 -------
+1.5.1
+- New: Harvest Similar works with tame animals too. Collect milk, eggs or wool from one in your
+  base by hand, and the others that give the same follow. Suggested by JoteRuso.
+- Fixed: loot could stay behind on corpses. When the first items on one were at their limit or on
+  your list, the rest was never looked at. Reported by sneh0nja.
+- Fixed: with plants that stay and grow back after the harvest, Harvest Similar took only the one
+  you harvested yourself. Now the other ripe ones of its kind follow there too. In the normal
+  game, planted hazelnut, coffee, date, coconut and banana are such plants. Reported by JoteRuso.
+- On a server, all of this needs 1.5.1 there.
+
 1.5.0
 - New: Inside Bases has a third choice, Harvest Similar. Harvest one plant in your base by hand,
   and all ripe ones of the same kind within your radius are harvested too. Everything else in

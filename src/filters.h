@@ -63,7 +63,7 @@ inline bool Salvages(const Salvage& s, int rarity, int level)
 // What auto loot does, and how far it reaches.
 // kHalls: of the chests, those in the Hollow Halls too. kFinds: what a quest asks for and what is found nowhere else, wherever
 // it stands or lies; off: it is left for the player's own hands. kSimilar: with kBases off, a plant harvested there by hand
-// brings in the others like it (similar_rule.h).
+// brings in the others like it, and so does a tame animal (similar_rule.h).
 enum Way { kLoose, kCorpses, kHarvestables, kBosses, kBases, kChests, kBreak, kHalls, kFinds, kSimilar, kWays };
 struct WayName { char token; const char* line; }; // in a token, and in the file
 inline constexpr WayName kWayNames[kWays] = {{'L', "loose loot"}, {'C', "corpses"}, {'H', "harvestables"}, {'B', "bosses"}, {'I', "inside bases"}, {'X', "chests"}, {'S', "smashing"}, {'D', "hollow halls chests"}, {'Q', "quest and unique finds"}, {'P', "harvest similar"}};
