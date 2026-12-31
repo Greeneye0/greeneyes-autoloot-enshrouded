@@ -15,7 +15,8 @@ MODS = [(220, 'The Worst Map Mod', 'every map marker, chest and ore deposit on t
         (384, 'Radiance', 'your character gives off light, like a Wax Torch you never have to hold.'),
         (518, 'Deshrouded', 'less Shroud: thin its fog, stop the Shroud timer and fast travel out of it.'),
         (540, 'Air Time', 'unlimited gliding and double jumps.'),
-        (197, 'Continue', 'a CONTINUE entry above PLAY that takes you back into your last game in one click.')]
+        (197, 'Continue', 'a CONTINUE entry above PLAY that takes you back into your last game in one click.'),
+        (588, 'Undying Flameborn', 'character invulnerability. Choose what can kill you, and what only tries.')]
 
 
 def pic(name): return '[center][img]%s[/img][/center]' % (IMG % name)
@@ -78,7 +79,8 @@ Coming from the normal install? Leave the [i]greeneye[/i] folder where it is, so
 
 ('Settings', """Shift+L opens them (controller: hold LB and press B). Point at a setting, and the right side says what it does. Alt+L (controller: LB + right stick click) turns Auto Loot on or off without the window. All keys can be changed.
 """ + items(
-"[b]Radius[/b]: 1 to 50 m. While you change it, the window clears away and a ring on the ground shows how far it reaches. Loose loot needs a clear line of sight. Corpses, plants and chests do not, so a large radius reaches into rooms you haven't been in.",
+"[b]Radius[/b]: 1 to 50 m. While you change it, the window clears away and a ring on the ground shows how far it reaches. Loose loot needs a clear line of sight. Corpses, plants and chests do not, so a large radius reaches into rooms you haven't been in. For chests you can change that, see Chests.",
+"[b]Auto Loot[/b]: On, Off, or While Taming Too. With On, it rests while you tame an animal: from taking bait in hand until the animal is tamed or you walk away. On a server this needs version 1.5.2 there.",
 "[b]Loose Loot[/b], [b]Corpses[/b], [b]Bosses and Elites[/b]: on at first.",
 "[b]World Chests[/b], [b]Smash Objects[/b] and [b]Harvestables[/b]: off at first.",
 "[b]Quest Finds[/b]: off at first. Quest objects, collectibles and one-of-a-kind finds are left for you, also in chests. Some quests are only offered while you haven't found their object yet, so taking it early can cost you the quest.",
@@ -92,13 +94,14 @@ Coming from the normal install? Leave the [i]greeneye[/i] folder where it is, so
 "[b]Advanced[/b]: every item by category, how many you have, and a limit for each. Simple and Advanced are two views of the same rules.",
 "[b]Lowest gear level[/b]: lower armor, shields, rings and weapons are left, unless your salvage settings turn them into runes.",
 "[b]Straight from your backpack[/b]: point at an item and press U (controller: hold LT and press Y). Auto Loot leaves it from then on, and a small sign marks it. Press U again to undo. It is the same list.",
-"[b]A message tells you[/b] when loot stays because of a limit. Press E and you get it anyway.",
+"[b]A message tells you[/b] when loot stays because of a limit. Press E and you get it anyway. Choose how often: Every 10 Minutes, Once per Session (the default), Only Once or Never. With the two in the middle, an item is announced again once you are a tenth below its limit. On a server this needs version 1.5.2 there.",
 "[b]Why was it left?[/b] Open a corpse or a chest, point at an item, and its details say why Auto Loot left it: your limit, your list, a setting that is off. On a server this needs version 1.5.0 there.") + "\n" + '[center][img]%s[/img]\n\n[img]%s[/img][/center]' % (IMG % '1798104681-1524688792', IMG % '1798104688-841453730')),
 
 ('Chests', """World Chests opens the chests within your radius and takes what your list, your gear level and your limits allow. If nothing in a chest is for you, it stays as it is.
 """ + items(
 "[b]Trapped chests are opened too[/b], and that sets off the trap, also when you are still some steps away.",
 "[b]A chest that needs a lockpick[/b] is opened if you carry the right one, and that uses it up, just as by hand.",
+"[b]Only what you can see:[/b] choose In Sight, and chests behind a wall or on another floor stay shut. It doesn't matter which way you look. On a server this needs version 1.5.2 there.",
 "[b]Hollow Halls:[/b] choose Not in Halls, and the chests in there are left for you.",
 "[b]Quest objects and one-of-a-kind finds:[/b] a chest that holds one stays shut, unless Quest Finds is on. A message tells you so when you stand at it.",
 "[b]On a server[/b] both of these need version 1.4.0 there, and so does keeping one-of-a-kind finds out of Salvage.",
@@ -149,11 +152,12 @@ Something stays on the ground? Look at Items and Limits first: it may be at its 
 ('Credits', items(
 "[b]Lomack[/b], for helping test. Thank you!",
 "[b]FWSWBN[/b] and [b]hynotes[/b], for the idea to smash barrels and furniture.",
-"[b]hynotes[/b], for the idea to salvage what is already in the backpack.",
+"[b]hynotes[/b], for the ideas to salvage what is already in the backpack and to rest while taming.",
 "[b]JoteRuso[/b], for the idea to harvest the rest of a crop after the first one by hand, and to do the same with animals.",
 "[b]AM1908[/b], for the quest that auto looting could break, and the ideas for chests.",
 "[b]hshemaleh[/b], for reporting that the language set in the game was ignored.",
-"[b]sneh0nja[/b], for reporting loot that stayed behind on corpses.",
+"[b]sneh0nja[/b], for reporting loot that stayed behind on corpses, and the idea to open only chests in sight.",
+"[b]ZZIIIPP[/b], for asking for a way to turn off the messages about limits.",
 "[b]cw[/b], for the plant list of [url=https://www.nexusmods.com/enshrouded/mods/170]Auto Loot Plus[/url] (MIT License), which tells wild plants from planted ones.")),
 ]
 

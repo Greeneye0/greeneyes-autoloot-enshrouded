@@ -17,6 +17,7 @@ bool DebugName(uint32_t item, char* out, size_t size); // the game's internal na
 void All(std::vector<uint32_t>& out);    // every item id
 bool Salvageable(uint32_t item);         // the game's menus offer Salvage for it, and it is not one of a kind (finds.h)
 bool Levelled(uint32_t item);            // comes in levels, as gear does
+bool TamingBait(uint32_t item);          // thrown for an animal to tame it (taming_rule.h)
 int TopGearLevel();                      // the highest level salvageable gear comes in (0: not known yet)
 #ifdef AL_DEV
 std::string SalvageKinds();              // how many items of each category the game salvages

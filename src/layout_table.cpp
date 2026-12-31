@@ -42,6 +42,39 @@ void** FindRoot(const layout::Table& t)
     return matches >= 2 ? reinterpret_cast<void**>(found) : nullptr;
 }
 
+// The loot system leaves what lies behind a wall: once, before an item flies in, it casts a ray from it to the player. What the
+// ray needs is read from there.
+constexpr char kSightRay[] = "48 8B C4 48 89 58 08 4C 89 40 18 48 89 50 10 55 56 57 41 54 41 55 41 56 41 57 48 8D 6C 24 90 48 81 EC 70 01 00 00 45 33 FF";
+// mov rax, [context + colliders]; mov rcx, [world]; mov [how + 8], rax; mov rax, [context + voxels]; mov [how + 10h], rax;
+// mov word [how + 24h], 100h; mov [how + 28h], r8; mov [how + 30h], r8d; call realm
+constexpr char kSightHow[] = "48 8B 83 ?? ?? 00 00 48 8B 4C 24 ?? 48 89 45 ?? 48 8B 83 ?? ?? 00 00 48 89 45 ?? 66 C7 45 ?? 00 01 4C 89 45 ?? 44 89 45 ?? E8 ?? ?? ?? ??";
+constexpr char kRealm[] = "48 8B 01 0F B6 80 ?? ?? 00 00 C3";
+
+void Sight(layout::Table& t)
+{
+    const char* f = "sight";
+    A.sightRay = t.Function("fn.sightRay", f, kSightRay);
+    const core::Code c = core::BodyOf(t, A.system);
+    uint8_t *how = core::InBody(t, c, kSightHow), *site = nullptr;
+    const bool once = A.sightRay && c.fn && t.CallsIn(c.fn, A.sightRay, &site, 1) == 1 && how && site > how && site < how + 0xc0;
+    t.Derived("sight.call", f, once ? int64_t(site - t.Src().base) : -1, "the loot system no longer casts its ray right after preparing it");
+    auto slot = [&](const char* name, int at) {
+        const uint64_t v = t.At(name, f, how, 0, kSightHow, at, 4, 8, 0x4000);
+        t.Check(name, v % 8 == 0, "not a pointer's place");
+        return v / 8;
+    };
+    A.ctxColliders = slot("sight.ctx.colliders", 3);
+    A.ctxVoxels = slot("sight.ctx.voxels", 19);
+    // the request is the 34h bytes SightHow (arealoot.cpp) says: the same distances between the places written there
+    uint8_t at[5] = {};
+    constexpr int kAt[5] = {15, 26, 30, 36, 40};
+    for (int i = 0; how && i < 5; ++i) t.Src().read(how + kAt[i], &at[i], 1);
+    const bool same = how && at[1] - at[0] == 8 && at[2] - at[0] == 0x1c && at[3] - at[0] == 0x20 && at[4] - at[0] == 0x28;
+    t.Derived("sight.request", f, same ? 0x34 : -1, "the ray's request has another shape");
+    uint8_t* realm = how ? t.CallTarget(how + 41) : nullptr;
+    A.realmOf = t.At("sight.realm", f, realm && t.CountIn(realm, 11, kRealm) == 1 ? realm : nullptr, 0, kRealm, 6, 4, 0, 0x1000);
+}
+
 // A server system by the name the game registers it under: {char* name, u64 length, function} in .rdata.
 constexpr char kSystemStart[] = "40 55 41 55 48 8D AC 24 ?? ?? ?? ?? B8";
 uint8_t* FindSystem(const layout::Table& t, const char* name)
@@ -81,10 +114,14 @@ void Host(layout::Table& t)
     t.Requires("break", "act,limits,zones"); // never without knowing where the bases are
     t.Declare("salvage", "salvaging looted gear");
     t.Declare("backpack", "salvaging the other gear in the backpack");
+    t.Declare("taming", "resting while a player tames an animal");
+    t.Declare("sight", "telling which chests are in sight");
     t.Declare("looseGear", "how good gear lying on the ground is");
     t.Declare("tell", "telling the other players in the world what was salvaged");
     t.Requires("salvage", "items");
     t.Requires("backpack", "salvage");
+    t.Requires("taming", "items,world");
+    t.Requires("sight", "chests,world");
     t.Requires("salvage", "limits");
     // what only works on top of looking around, or of using what is found
     for (const char* f : {"loose", "limits", "zones", "ripe", "taken", "looseGear"}) t.Requires(f, "world");
@@ -117,9 +154,9 @@ void Host(layout::Table& t)
     const bool right = callee && t.CountIn(callee, layout::Table::PatternLength(kInventoryOf), kInventoryOf) == 1;
     A.inventoryCall = right ? call : nullptr;
     t.Derived("loot.inventoryCall", "corpse", right ? int64_t(call - t.Src().base) : -1, "the loot action's Inventory call is not where it was");
-    const uint64_t stacks = t.Size("ecs.inventory.size", "corpse,limits", "keen::ecs::Inventory");
+    const uint64_t stacks = t.Size("ecs.inventory.size", "corpse,limits,taming", "keen::ecs::Inventory");
     t.Check("ecs.inventory.size", stacks == 96, "an inventory page is no longer 8 stacks of 12 bytes");
-    const uint64_t stackId = t.Field("item.stack.id", "corpse,limits", "keen::ItemStack", "id");
+    const uint64_t stackId = t.Field("item.stack.id", "corpse,limits,taming", "keen::ItemStack", "id");
     t.Check("item.stack.id", stackId == 0, "a stack no longer starts with its item id");
 
     uint8_t* sites[4]{};
@@ -228,7 +265,20 @@ void Host(layout::Table& t)
     A.items = t.On("items");
     A.tell = t.On("tell");
     A.salvaging = t.On("salvage");
-    A.actionBar = t.Field("ecs.slots.actionBar", "backpack", "keen::ecs::SlotSelection", "actionbarEntityIds");
+    A.actionBar = t.Field("ecs.slots.actionBar", "backpack,taming", "keen::ecs::SlotSelection", "actionbarEntityIds");
+    A.barSelected = t.Field("ecs.slots.selected", "taming", "keen::ecs::SlotSelection", "actionbarSlotSelection.index");
+    const uint64_t selected = t.Size("ecs.slots.selected.size", "taming", "keen::ActionbarSlotSelection");
+    t.Check("ecs.slots.selected.size", selected == 1, "the selected place in the action bar is no longer a single byte");
+    A.itemPlaced = t.Field("item.placedEntity", "taming", INFO, "equipment.placedEntity");
+    A.animalFood = t.Enum("item.category.animalFood", "taming", "keen::ItemCategory", "AnimalFood");
+    t.Size("ecs.foodBait.size", "taming", "keen::ecs::FoodBait"); // thrown bait is told by this part of it
+    A.wildState = t.Field("ecs.wildlife.state", "taming", "keen::ecs::DynamicWildlife", "state");
+    A.wildProgress = t.Field("ecs.wildlife.progress", "taming", "keen::ecs::DynamicWildlife", "tamingProgress");
+    A.statePursue = t.Enum("wildlife.state.pursue", "taming", "keen::wildlife::State", "FoodBaitPursue");
+    A.stateEat = t.Enum("wildlife.state.eat", "taming", "keen::wildlife::State", "FoodBaitEat");
+    A.taming = t.On("taming");
+    Sight(t);
+    A.sight = t.On("sight");
     A.salvageBackpack = t.On("backpack");
     A.looseGear = t.On("looseGear");
     A.corpse = t.On("corpse");

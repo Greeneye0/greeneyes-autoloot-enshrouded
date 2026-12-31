@@ -707,8 +707,8 @@ inline bool StartsWithHookJump(const uint8_t* code)
 #ifdef GREENEYE_INPUT_TEST
 // The game's pad update reads its window's record and does nothing while byte +0x1b, the window having
 // focus, is 0. While emulating, only that update's own lookups say focused: the rest of the game (cursor
-// capture, mouse look) still sees the truth. Addresses of the 2026-11-04 build, checked against their call
-// targets: a test tool, not for release.
+// capture, mouse look) still sees the truth. Addresses of the 2026-11-04 and 12-15 builds, checked against their
+// call targets: a test tool, not for release.
 using WindowRecordFn = bool (*)(uint8_t* out, void* windows, uint32_t id);
 inline WindowRecordFn& NextWindowRecord()
 {
@@ -727,14 +727,14 @@ inline bool WindowRecordForPads(uint8_t* out, void* windows, uint32_t id)
 inline void InstallPadFocusForTest(const GreeneyeHost* host)
 {
     auto* exe = reinterpret_cast<uint8_t*>(GetModuleHandleW(nullptr));
-    constexpr size_t kTarget = 0xfa3360;
+    static constexpr struct { size_t site, target; } kSites[] = {{0xfbbd0f, 0xfa3360}, {0xfdfddf, 0xfc7690}}; // 11-04, 12-15
     int done = 0;
-    for (size_t site : {size_t(0xfbbd0f)}) {
+    for (const auto& [site, target] : kSites) {
         uint8_t code[5]{};
         host->read(exe + site, code, sizeof(code));
         int32_t rel = 0;
         std::memcpy(&rel, code + 1, sizeof(rel));
-        if (code[0] != 0xE8 || size_t(site + 5 + rel) != kTarget) continue;
+        if (code[0] != 0xE8 || size_t(site + 5 + rel) != target) continue;
         auto* next = reinterpret_cast<WindowRecordFn>(host->redirectCall(exe + site, reinterpret_cast<void*>(&WindowRecordForPads)));
         if (next) { NextWindowRecord() = next; ++done; }
     }

@@ -23,7 +23,9 @@ struct View {
     bool chests = false, chestsKnown = false; // chestsKnown: the server can open them
     bool smash = false, smashKnown = false; // likewise breaking barrels, crates and furniture
     bool halls = true, hallsKnown = false;  // the chests in the Hollow Halls too, if chests are on
+    bool sight = false, sightKnown = false; // only those the character could see
     bool finds = false, findsKnown = false; // quest and unique finds are taken
+    bool taming = true, tamingKnown = false; // it rests while the player tames an animal
     bool salvageKnown = false, salvage = false; // the server can salvage; this player has it on
     bool backpackKnown = false, backpack = false; // and all other gear in their backpack too
     int salvageRarity = 1, salvageLevel = 10;   // the most it may salvage (level 0: any)
@@ -49,7 +51,8 @@ struct Changes {
     float radiusValue = 0;
     int toggled = -1;    // 0 own switch, 1 loose loot, 2 corpses, 3 harvestables, 4 bosses, 5 bases, 6 salvaging, 7 chests, 8 smashing, 9 quest finds; the new value in toggledOn
     bool toggledOn = false;
-    int chests = -1;     // set: 0 none, 1 all but those in the Hollow Halls, 2 all
+    int mine = -1;       // set: 0 off, 1 on, 2 with taming bait in hand too
+    int chests = -1;     // set: 0 none, 1 all but those in the Hollow Halls, 2 all, 3 all in sight
     int bases = -1;      // set: 0 off, 1 only what is like a plant harvested by hand, 2 on
     int salvage = -1;    // set: 0 off, 1 looted gear, 2 the backpack too
     int salvageRarity = -1, salvageLevel = -1; // set: the new value

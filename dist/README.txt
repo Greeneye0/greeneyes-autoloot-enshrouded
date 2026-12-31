@@ -1,4 +1,4 @@
-GREENEYE'S AUTOLOOT  -  Enshrouded mod, version 1.5.1
+GREENEYE'S AUTOLOOT  -  Enshrouded mod, version 1.5.2
 ================================================================================
 
 Picks up loot around you on its own: loose drops, the loot on enemy corpses and, if you want,
@@ -63,14 +63,17 @@ SETTINGS (Shift+L)
 ------------------
 All of them are your own. Other players on the server have theirs, and nobody needs to be an
 admin. Point at a setting and the right side says what it does, how it is set and its default.
-- Auto Loot: on or off. Alt+L (controller: LB + right stick click) switches it without opening
-  the window.
+- Auto Loot: Off, On or While Taming Too. Alt+L (controller: LB + right stick click) switches it
+  without opening the window. With On, it rests while you tame an animal: from taking taming bait
+  in hand until the animal is tamed or you walk away. It leaves the bait you threw, and picks up
+  nothing else meanwhile either. While Taming Too goes on looting.
 - Radius: 1 to 50 m. While you change it the window gets out of the way, so you can see the
   ring around you. Loose loot needs a clear line of sight. Corpses, plants and chests do not: a
   large radius reaches through walls, into rooms you have not been in.
 - Loose Loot: items lying on the ground.
 - Corpses: searches defeated enemies as pressing E does, special items included.
-- World Chests: opens chests in the world. Off at first. See CHESTS below.
+- World Chests: opens chests in the world: all, or only those in sight, or only those outside the
+  Hollow Halls. Off at first. See CHESTS below.
 - Smash Objects: breaks barrels, crates, jars and furniture. Off at first. See SMASHING below.
 - Harvestables: wild plants and crops. Off at first. A crop is only taken at its last growing
   stage; young ones stay in the ground. Planted fruit trees (hazelnut, coffee, date, coconut,
@@ -130,8 +133,15 @@ Advanced:
   counts before its category's. At the limit means: wanted, but you have enough of it.
 - Limit: another limit for a single item.
 When you stand at loot that stays because of a limit, a message at the right of the screen says so:
-"You have 1544 · Limit 1000", once in ten minutes for each item. It also tells you when "Only your
-list" is on while your list is empty, since nothing is picked up then.
+"You have 1544 · Limit 1000". Message when a limit is reached, on the same page, says how often:
+- Every 10 Minutes: each item once in ten minutes.
+- Once per Session: each item once, until you leave the world. This is how it is at first.
+- Only Once: each item once, and not again the next time you play.
+- Never: no such messages.
+With Once per Session and Only Once, an item is announced again once you are a tenth below its
+limit, so at a limit of 1000 once you have 900 or less. A changed limit counts as new too.
+Another message tells you when "Only your list" is on while your list is empty, since nothing is
+picked up then.
 What Auto Loot does not pick up stays where it is. Press E and you get it as usual.
 When you open a corpse or a chest by hand, the item details on the right say why Auto Loot left the
 item you point at: your limit and how many you have, your list, its category, your lowest gear
@@ -155,8 +165,12 @@ Trapped chests are opened too, and that sets off the trap: spikes, enemies or a 
 when you are still some steps away.
 A chest that needs a lockpick is opened if you carry the right one, and that uses it up, as opening
 it by hand does. Without one it stays shut, until you have one. Lockpicks in storage do not count.
-World Chests has a third choice, Not in Halls: chests in the world are opened, and those in the
-Hollow Halls are left for you. Chests with a quest object or a unique find stay shut too, unless
+World Chests has two choices between Off and On:
+- In Sight: only chests your character can see are opened, those in the Hollow Halls too. A chest
+  behind a wall or on another floor stays shut until nothing is in between. Which way you look
+  makes no difference.
+- Not in Halls: chests in the world are opened, and those in the Hollow Halls are left for you.
+Chests with a quest object or a unique find stay shut too, unless
 Quest Finds is on. A message at the right of the screen tells you when you stand at such a chest.
 Never opened: your own storage, chests that need a key, and the sarcophagi in the Hollow Halls that
 ask for ectoplasm.
@@ -207,12 +221,15 @@ CHAT COMMANDS
     /loot corpses on|off
     /loot chests on|off            chests in the world
     /loot halls on|off             of those, the ones in the Hollow Halls too
+    /loot sight on|off             on: of those, only the ones your character can see
     /loot quest on|off             quest objects and unique finds
     /loot smash on|off             barrels, crates, jars and furniture
     /loot harvestables on|off
     /loot bosses on|off
     /loot bases on|off|similar     similar: only what is like a plant you harvest by hand there
+    /loot taming on|off            on: rest while you tame an animal
     /loot limit 1000               your limit for every item but currency, or none
+    /loot messages always|session|once|never   how often a limit is announced
     /loot gear 20                  lowest gear level to pick up, or any
     /loot salvage on|off
     /loot salvage uncommon 10      highest rarity and level (or: any)
@@ -228,6 +245,8 @@ In greeneye\auto-loot, made by the mod:
   enabled = false turns Auto Loot off for everyone.
 - autoloot-items.txt: every player's settings, item list, limits and salvage settings (on
   whatever runs the world).
+- autoloot-told.txt: which limits have been announced to whom, for Only Once (on whatever runs the
+  world).
 - autoloot.log: what Auto Loot did, handy for bug reports.
 
 
@@ -243,7 +262,7 @@ GOOD TO KNOW
 ------------
 - Players who may not change the world (a server role without that right) are not given loot by
   Auto Loot.
-- Loot is taken within the radius, through walls as well.
+- Loot is taken within the radius, through walls as well. For chests, In Sight changes that.
 - Gathering waits while you are in an action (a grappling-hook swing, for example), so it
   never cuts one short, and catches up the moment it ends.
 - Auto Loot also waits while you have a screen open (a crafting station, a chest, the
@@ -266,10 +285,12 @@ THANKS
 - Lomack, for helping test.
 - cw, for the wild plant list of Auto Loot Plus.
 - FWSWBN and hynotes, for the idea to smash barrels and furniture.
-- hynotes, for the idea to salvage what is already in the backpack.
+- hynotes, for the ideas to salvage what is already in the backpack and to rest while taming.
+- ZZIIIPP, for asking for a way to turn off the messages about limits.
 - JoteRuso, for the idea to harvest the rest of a crop after the first one by hand, and to do the
   same with animals.
-- sneh0nja, for reporting loot that stayed behind on corpses.
+- sneh0nja, for reporting loot that stayed behind on corpses, and the idea to open only chests in
+  sight.
 - AM1908, for the quest that auto looting could break, and the ideas for chests.
 - hshemaleh, for reporting that the language set in the game was ignored.
 - The players who wrote what they would like an auto loot mod to do.
@@ -277,6 +298,19 @@ THANKS
 
 CHANGES
 -------
+1.5.2
+- New: Auto Loot picks up nothing while you tame an animal: from taking taming bait in hand until
+  the animal is tamed or you walk away. Before, it even took the bait from under the animal. To
+  keep looting while you tame, set Auto Loot to While Taming Too. Suggested by hynotes.
+- New: World Chests has the choice In Sight. It opens only chests your character can see, none
+  behind a wall or on another floor. Suggested by AM1908 and sneh0nja.
+- New: choose how often you are told that an item is at its limit: Every 10 Minutes, Once per
+  Session, Only Once or Never. It is in Items and Limits. It starts as Once per Session; before,
+  it was every 10 minutes. Asked for by ZZIIIPP.
+- Kiln: the launcher tells you when a new version is out.
+- Fixed: in Thai, one line of the settings text ran past its box.
+- On a server, the three new settings need 1.5.2 there.
+
 1.5.1
 - New: Harvest Similar works with tame animals too. Collect milk, eggs or wool from one in your
   base by hand, and the others that give the same follow. Suggested by JoteRuso.

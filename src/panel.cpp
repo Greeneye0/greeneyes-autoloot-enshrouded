@@ -381,7 +381,8 @@ namespace {
 constexpr int kSwitches = 10;
 constexpr float kNewsSide = 40, kNewsTop = 0.46f, kNewsW = 640, kNewsEach = 50, kNewsRow = 46; // the messages: at the right under the map; the game's own pickups are at the left
 constexpr float kTrackEnd = 0.84f, kEndGap = 51.5f, kStartInset = 1.3f; // the native slider's track (DrawRows)
-OptionRow g_panelRows[kSwitches], g_rarityRow, g_chestsRow, g_basesRow, g_salvageRow; // the last three: with a third choice
+OptionRow g_panelRows[kSwitches], g_rarityRow, g_mineRow, g_chestsRow, g_basesRow, g_salvageRow; // the last four: with a third choice
+OptionRow g_sightRow; // World Chests with all four of its choices
 struct Slider {
     alignas(16) uint8_t config[0x100] = {};
     float shown = 5.0f;
@@ -441,7 +442,13 @@ void PanelInit()
         memcpy(row.desc + 0x68, &last, sizeof(last));
         row.desc[0xc00] = 3;
     };
+    three(g_mineRow, Str::RowMine, Str::On, Str::TamingToo);
     three(g_chestsRow, Str::RowChests, Str::ChestsOutside, Str::On);
+    three(g_sightRow, Str::RowChests, Str::ChestsSight, Str::ChestsOutside);
+    const ui::Text all = ui::MakeText(lang::T(Str::On));
+    *reinterpret_cast<uint32_t*>(g_sightRow.desc + 0x90) = 3; // a fourth choice, after the third
+    memcpy(g_sightRow.desc + 0x98, &all, sizeof(all));
+    g_sightRow.desc[0xc00] = 4;
     three(g_basesRow, Str::RowBases, Str::BasesSimilar, Str::On);
     three(g_salvageRow, Str::RowSalvage, Str::On, Str::SalvageAll);
     // the two limits belong to the switch above them: their names stand further in (the row places the text itself)
@@ -833,17 +840,21 @@ void Explain(int row, const View& v, float x, float y, float w, float h)
     auto onOff = [](bool on) { return std::string(T(on ? Str::On : Str::Off)); };
     auto level = [](int l) { return l ? std::to_string(l) : std::string(T(Str::AnyLevel)); };
     // the third choice some rows have, and whether the server's Auto Loot knows it (an older one doesn't)
-    const Str third = row == kSalvageRow ? Str::SalvageAll : row == kBasesRow ? Str::BasesSimilar : Str::ChestsOutside;
-    const bool thirdKnown = row == kSalvageRow ? v.backpackKnown : row == kBasesRow ? v.similarKnown : v.hallsKnown;
+    const Str third = row == kMineRow ? Str::TamingToo : row == kSalvageRow ? Str::SalvageAll : row == kBasesRow ? Str::BasesSimilar : Str::ChestsOutside;
+    const bool thirdKnown = row == kMineRow ? v.tamingKnown : row == kSalvageRow ? v.backpackKnown : row == kBasesRow ? v.similarKnown : v.hallsKnown;
     auto choice = [&](bool on, bool usually) { now = onOff(on), first = onOff(usually), set = on ? '+' : '-'; };
     switch (row) {
-    case kMineRow: choice(v.mine, true); break;
+    case kMineRow:
+        choice(v.mine, true);
+        if (v.mine && thirdKnown && !v.taming) now = T(third), set = '~';
+        break;
     case kRadiusRow: now = RadiusText(g_radiusSlider.shown), first = RadiusText(usual.Meters()); break;
     case kLooseRow: choice(v.items, usual.on[filters::kLoose]); break;
     case kCorpsesRow: choice(v.corpses, usual.on[filters::kCorpses]); break;
     case kChestsRow:
         choice(v.chests, usual.on[filters::kChests]);
-        if (v.chests && thirdKnown && !v.halls) now = T(third), set = '~';
+        if (v.chests && v.sightKnown && v.sight) now = T(Str::ChestsSight), set = '*';
+        else if (v.chests && thirdKnown && !v.halls) now = T(third), set = '~';
         break;
     case kFindsRow: choice(v.finds, usual.on[filters::kFinds]); break;
     case kBreakRow: choice(v.smash, usual.on[filters::kBreak]); break;
@@ -880,14 +891,17 @@ void Explain(int row, const View& v, float x, float y, float w, float h)
     at += 12;
     draw::Rect(left, at, width, 1, kRule);
     at += 22 - kGap;
-    choices::ForEach(T(kAbout[row].help), [&](const choices::Part& p) {
+    std::string help = T(kAbout[row].help);
+    if (row == kMineRow && thirdKnown) help += std::string("\n") + T(Str::HelpTaming);
+    if (row == kChestsRow && v.sightKnown) help.insert(help.find('\n'), std::string("\n") + T(Str::HelpSight)); // in the order of the choices
+    choices::ForEach(help.c_str(), [&](const choices::Part& p) {
         if (p.mark == '~' && !thirdKnown) return;
         if (at + kGap + choices::Tall(p, width) > noteTop - 10) return; // no room left beside a warning: the remarks come last
         at += kGap;
         if (!p.mark) return paragraph(p.text.c_str(), kBody);
         const float top = at;
         const bool is = p.mark == set;
-        paragraph(p.mark == '-' ? T(Str::Off) : p.mark == '+' ? T(Str::On) : p.mark == '~' ? T(third) : T(Str::AnyLevel), is ? kAccent : 0, kIndent);
+        paragraph(p.mark == '-' ? T(Str::Off) : p.mark == '+' ? T(Str::On) : p.mark == '~' ? T(third) : p.mark == '*' ? T(Str::ChestsSight) : T(Str::AnyLevel), is ? kAccent : 0, kIndent);
         paragraph(p.text.c_str(), kBody, kIndent);
         if (is) draw::Rect(left, top + 2, 3, at - top - 8, kAccent);
     });
@@ -1034,7 +1048,15 @@ void DrawRows(const View& v, Changes& c, const float rootRect[4])
         };
         float to = 0;
         switch (row) {
-        case kMineRow: onOff(g_panelRows[0], 0, v.mine, v.known); break;
+        case kMineRow: {
+            if (!v.tamingKnown) { // a server before this choice
+                onOff(g_panelRows[0], 0, v.mine, v.known);
+                break;
+            }
+            const int which = !v.mine ? 0 : v.taming ? 1 : 2, to3 = option(g_mineRow, 3, v.known, marked, which);
+            if (to3 != which) c.mine = to3;
+            break;
+        }
         case kRadiusRow: {
             static std::string words;
             const float step = v.radius + (nav.left ? -0.1f : 0.1f) > 10.0f ? 1.0f : 0.5f; // half meters up to 10, then whole ones
@@ -1050,7 +1072,13 @@ void DrawRows(const View& v, Changes& c, const float rootRect[4])
                 onOff(g_panelRows[7], 7, v.chests, v.known);
                 break;
             }
-            const int which = !v.chests ? 0 : v.halls ? 2 : 1, to3 = option(g_chestsRow, 3, v.known, marked, which);
+            if (v.sightKnown) {
+                static constexpr int kSet[] = {0, 3, 1, 2}; // Changes::chests, as the choices stand there: more and more of them
+                const int at = !v.chests ? 0 : v.sight ? 1 : v.halls ? 3 : 2, to4 = option(g_sightRow, 4, v.known, marked, at);
+                if (to4 != at) c.chests = kSet[to4];
+                break;
+            }
+            const int which = !v.chests ? 0 : v.halls ? 2 : 1, to3 = option(g_chestsRow, 3, v.known, marked, which); // a server before 1.5.2
             if (to3 != which) c.chests = to3;
             break;
         }
@@ -1264,7 +1292,7 @@ void DrawSalvaged(const SalvageRow* rows, int count)
 }
 
 // "Not autolooted", and below it each item: its picture, its name, and "You have 1283 · Limit 1000" at the right. Of a chest:
-// "Chest with a one-of-a-kind find" and "Quest Finds · Off".
+// "Chest with a one-of-a-kind find" and "Quest Finds · Off". That it rests stands below "Auto Loot".
 void DrawLeft(const LeftRow* rows, int count)
 {
     if (!al_layout::A.picker || count <= 0) return;
@@ -1273,12 +1301,14 @@ void DrawLeft(const LeftRow* rows, int count)
         const float x = root[0] + root[2] - kNewsW - kNewsSide, top = root[1] + root[3] * kNewsTop;
         float head = 0;
         for (int i = 0; i < count; ++i) head = std::max(head, rows[i].alpha);
-        draw::Say(x + 10, top, kNewsW - 20, 28, lang::T(lang::Str::NotPicked), draw::Left, head, 0xff68cce8u);
+        draw::Say(x + 10, top, kNewsW - 20, 28, lang::T(rows[0].find == left::Find::Taming ? lang::Str::RowMine : lang::Str::NotPicked), draw::Left, head, 0xff68cce8u);
         for (int i = 0; i < count; ++i) {
             const LeftRow& r = rows[i];
             const float y = top + 36 + i * kNewsEach;
             if (r.item)
                 NewsRow(x, y, itemdb::Info(r.item), r.name, 0, std::string(lang::T(lang::Str::YouHave)) + " " + std::to_string(r.have) + " · " + lang::T(lang::Str::Limit) + " " + std::to_string(r.limit), r.alpha);
+            else if (r.find == left::Find::Taming)
+                NewsRow(x, y, nullptr, lang::T(lang::Str::WhyTaming), 0, {}, r.alpha);
             else if (r.find != left::Find::None) // why it stays shut, and the setting that says so
                 NewsRow(x, y, nullptr, lang::T(r.find == left::Find::Quest ? lang::Str::ChestQuest : lang::Str::ChestUnique), 0,
                         std::string(lang::T(lang::Str::RowFinds)) + " · " + lang::T(lang::Str::Off), r.alpha);

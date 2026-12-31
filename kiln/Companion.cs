@@ -7,6 +7,8 @@ namespace AutoLootControls;
 #pragma warning disable KILNX033
 public enum SalvageRarityMode { Common, Uncommon, Rare, Epic, Legendary }
 
+public enum LimitMessagesMode { EveryTenMinutes, OncePerSession, OnlyOnce, Never }
+
 public sealed class LootingOptions
 {
     [Comment("How far away loot is picked up for you. Default: 5 m.")]
@@ -18,12 +20,15 @@ public sealed class LootingOptions
     [Comment("Off: You search defeated enemies yourself.\nOn: Searches defeated enemies for you, special items included.")]
     [PreviewImage("previews/corpses.png")]
     public bool Corpses { get; set; } = true;
-    [Comment("Off: Chests stay shut. You open them yourself.\nOn: Opens the chests within your radius. For those in the Hollow Halls, see Hollow Halls Chests.\nTakes only what your item list and limits allow. Trapped chests are opened too, which sets off the trap. One that needs a lockpick is opened if you carry one, which uses it up. Other locked chests and your own storage stay shut.")]
+    [Comment("Off: Chests stay shut. You open them yourself.\nOn: Opens the chests within your radius. For those in the Hollow Halls, see Hollow Halls Chests, and for those behind walls, Chests In Sight Only.\nTakes only what your item list and limits allow. Trapped chests are opened too, which sets off the trap. One that needs a lockpick is opened if you carry one, which uses it up. Other locked chests and your own storage stay shut.")]
     [PreviewImage("previews/chests.png")]
     public bool WorldChests { get; set; } = false;
     [Comment("Off: Leaves the chests in the Hollow Halls to you.\nOn: Opens the chests in the Hollow Halls too.\nNeeds World Chests. Chests that cost Ectoplasm are never opened for you.")]
     [PreviewImage("previews/halls.png")]
     public bool HollowHallsChests { get; set; } = true;
+    [Comment("Off: Opens every chest within your radius, also those behind a wall or on another floor.\nOn: Opens only the chests your character could see from where it stands, whichever way you look.\nNeeds World Chests.")]
+    [PreviewImage("previews/sight.png")]
+    public bool ChestsInSightOnly { get; set; } = false;
     [Comment("Off: Nothing is smashed.\nOn: Smashes barrels, crates, jars and furniture within your radius and picks up what falls out, if your item list and limits allow it.\nNothing in or near a base is touched, not even an abandoned one. Whatever a chest or something else you can use stands on stays whole.")]
     [PreviewImage("previews/smash.png")]
     public bool SmashObjects { get; set; } = false;
@@ -42,6 +47,9 @@ public sealed class LootingOptions
     [Comment("Off: You harvest everything in bases yourself.\nOn: When you harvest a plant in a base by hand, all ripe ones of the same kind within your radius are harvested too, even with Harvestables off. The same goes for milk, eggs and wool from tame animals. Your item list and limits apply.\nOnly matters while Inside Bases is off.")]
     [PreviewImage("previews/harvest-similar.png")]
     public bool HarvestSimilar { get; set; } = false;
+    [Comment("Off: Auto loot goes on while you tame animals, and picks up bait you threw.\nOn: Auto loot rests while you tame: from taking taming bait in hand until the animal is tamed or you walk away. Thrown bait is left for the animals.\nTaming bait is what you throw to an animal to tame it, such as Cat Food Bait.")]
+    [PreviewImage("previews/taming.png")]
+    public bool PauseWhileTaming { get; set; } = true;
     [Comment("Leaves gear below this item level where it is. If your salvage settings would turn it into runes, it is picked up and salvaged instead.\n0: Picks up gear of any level.")]
     [PreviewImage("previews/gear-level.png")]
     [Range(0, 60, 1, SoftMax = true)] public int LowestGearLevel { get; set; } = 0;
@@ -52,6 +60,9 @@ public sealed class LimitsOptions
     [Comment("Leaves an item once you have this many, in your backpack and all bases together. Default: 1000 of each item.\n0, all the way left: No limit.\nFor more than 5000, type the number. Not for runes and other currency. Single items: under Items and Limits below.")]
     [PreviewImage("previews/limits.png")]
     [Range(0, 5000, 50, SoftMax = true)] public int YourLimit { get; set; } = 1000;
+    [Comment("How often you are told that an item stays because you have enough of it.\nEvery Ten Minutes: Each item once in ten minutes.\nOnce Per Session: Each item once, until you leave the world.\nOnly Once: Each item once, and not again the next time you play.\nNever: No such messages.\nWith the two in the middle, an item is announced again once you are a tenth below its limit.")]
+    [PreviewImage("previews/limit-messages.png")]
+    public LimitMessagesMode LimitMessages { get; set; } = LimitMessagesMode.OncePerSession;
 }
 
 public sealed class SalvageOptions
@@ -104,7 +115,10 @@ new(s=>s.Enabled?1:0,(s,v)=>s.Enabled=v!=0,0,1),
         new(s=>s.Looting.HollowHallsChests?1:0,(s,v)=>s.Looting.HollowHallsChests=v!=0,0,1),
         new(s=>s.Looting.QuestFinds?1:0,(s,v)=>s.Looting.QuestFinds=v!=0,0,1),
         new(s=>s.Salvage.BackpackToo?1:0,(s,v)=>s.Salvage.BackpackToo=v!=0,0,1),
-        new(s=>s.Looting.HarvestSimilar?1:0,(s,v)=>s.Looting.HarvestSimilar=v!=0,0,1)
+        new(s=>s.Looting.HarvestSimilar?1:0,(s,v)=>s.Looting.HarvestSimilar=v!=0,0,1),
+        new(s=>s.Looting.PauseWhileTaming?1:0,(s,v)=>s.Looting.PauseWhileTaming=v!=0,0,1),
+        new(s=>s.Looting.ChestsInSightOnly?1:0,(s,v)=>s.Looting.ChestsInSightOnly=v!=0,0,1),
+        new(s=>(int)s.Limits.LimitMessages,(s,v)=>s.Limits.LimitMessages=(LimitMessagesMode)v,0,3)
     };
     internal static readonly (string id,string label)[] Actions = {
 ("Open","Open the settings window"),

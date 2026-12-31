@@ -7,14 +7,14 @@ It only takes what you want.
 Picks up the loot around you: loose drops, corpses and, if you want, wild plants, ripe crops, world chests and what's inside barrels and crates. You choose which items it takes and how many of each.
 
 - **Your own list.** Skip what is on it, or pick up only what is on it. Single items or whole categories, and a lowest gear level.
-- **Limits.** Stops at 1000 of an item, counting your backpack and the storage in all your bases. Change it for everything or for one item.
+- **Limits.** Stops at 1000 of an item, counting your backpack and the storage in all your bases. Change it for everything or for one item, and choose how often a message tells you about it.
 - **Salvage as you loot.** Old gear turns into runes, up to a rarity and level you pick. If you like, the other gear in your backpack too.
 - **Smashes barrels, crates and furniture**, if you want. Never in or right next to a base.
 - **Crops only when ripe**, read from their growing stage.
 - **Everyone has their own settings**, on servers too. No admin needed.
 - **Shift+L** opens the settings (controller: hold LB and press B). **Alt+L** turns it on or off.
 - **U** on an item in your backpack (controller: hold LT and press Y) tells it to leave that item from now on, or to take it again.
-- **Leaves quest objects and unique finds to you**, unless you say otherwise. Hollow Halls chests have their own switch.
+- **Leaves quest objects and unique finds to you**, unless you say otherwise. World chests: all of them, only those your character can see, or only those outside the Hollow Halls.
 
 [Nexus Mods page](https://www.nexusmods.com/enshrouded/mods/564) · [Download](https://github.com/Greeneye0/greeneyes-autoloot-enshrouded/releases/latest) · [Full guide](dist/README.txt)
 
@@ -54,9 +54,11 @@ The mod runs in the [Greeneye Loader](https://github.com/Greeneye0/greeneye-load
 ## How it works
 
 - `arealoot.cpp`: the looting, on whatever runs the world. It works inside the game's own pickup system and goes through the game's own actions, so loot, plants and chests behave as if the player had pressed E.
-- `lists.cpp`, `filters.h`: each player's settings, item list and limits (`autoloot-items.txt`). `stock.cpp` counts the storage in all bases.
+- `lists.cpp`, `filters.h`: each player's settings, item list and limits (`autoloot-items.txt`). `stock.cpp` counts the storage in all bases. `left_rule.h`: who has been told about which limit, and when to say it again (`autoloot-told.txt`, so that "only once" holds after a restart).
+- Chests in sight: `InSight` in `arealoot.cpp` asks the game's own ray, the one its loot system casts to every loose item, from the character's eyes to the chest.
 - `break_rule.h`, `breakables.h`: which objects may be smashed, and what they give.
 - `crop_rule.h`, `growth_data.h`: when a plant is ripe, and what it gives. `similar_rule.h`: harvesting what is like a plant the player harvested by hand in a base. `salvage.cpp`, `salvage_rule.h`: gear into runes.
+- `taming_rule.h`: what counts as taming bait, and how long a taming lasts: from bait in the hand until no thrown bait and no animal petted halfway is around. Auto loot rests meanwhile, and leaves thrown bait for the animals.
 - `window.cpp`, `panel.cpp`, `picker.cpp`: the settings window and the item page, drawn with the game's own interface. `nativeflame.h`: the ring on the ground.
 - `keep_marks.h`: what the player marked with K in Quick Deposit, read by their own game and told to the host, which never salvages it.
 - `marks.cpp`: the sign on items in the backpack, its key and the key's hint. `finds.h`: the chests and pickups with something found nowhere else.

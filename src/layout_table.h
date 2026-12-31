@@ -75,6 +75,12 @@ struct Layout {
     uint64_t itemFlags, flagSalvageable, flagTwitch, itemMaxLevel;  // ItemInfo
     uint64_t stateSlot, stateItem, stateMask, stateRarity, stateLevel, stateEquipped; // keen::ecs::ItemState
     uint64_t actionBar; // keen::ecs::SlotSelection: the action bar's two rows
+    // ---- what is in sight: the game's own ray through the world's blocks and what stands in it, as its loot system casts it ----
+    uint8_t* sightRay;
+    uint64_t ctxColliders, ctxVoxels, realmOf; // slots of the context; the world's realm, behind the pointer in slot 0
+    // ---- taming bait (taming_rule.h) ----
+    uint64_t wildState, wildProgress, statePursue, stateEat; // keen::ecs::DynamicWildlife: what the animal does, baits eaten; on its way to one, eating it
+    uint64_t itemPlaced, animalFood, barSelected; // ItemInfo: what using it puts into the world; its category; SlotSelection: the place in the bar that is in hand
     uint64_t pickupLevel, pickupRarity;                             // PickupItemData
     uint64_t chatStore;                                             // the chat receiver's object -> the host's chat log
     uint64_t itemMap, itemMapBits, itemMapCapacity, itemMapIds;     // the item database's map of its items
@@ -115,7 +121,7 @@ struct Layout {
     uint64_t heading, highlight, gradient, rowBackground, rowColour, nineSliceBorder, styleDefault, styleColour, textInput;
 
     // features: true when every value they need was found
-    bool items, corpse, loose, limits, zones, ripe, taken, salvaging, salvageBackpack, looseGear, chests, breaking, tell;
+    bool items, corpse, loose, limits, zones, ripe, taken, salvaging, salvageBackpack, looseGear, chests, breaking, tell, taming, sight;
     // ---- the ring: the game client -> its world -> the ECS world's singletons (name hash, object), for ecs::VoxelGrid ----
     uint64_t clientWorld, singletons, singletonSize, singletonHash;
     bool ring;

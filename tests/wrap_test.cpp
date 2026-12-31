@@ -33,7 +33,7 @@ int main()
     Check(Of("\xEC\x9E\x90\xEB\x8F\x99 \xED\x9A\x8D\xEB\x93\x9D", 80) == V({"\xEC\x9E\x90\xEB\x8F\x99", "\xED\x9A\x8D\xEB\x93\x9D"}), "Korean at spaces");
     Check(Of("aaaa\xE2\x80\x8B" "bbbb", 70) == V({"aaaa", "bbbb"}), "a mark for a line's end ends it");
     Check(Of("aa\xE2\x80\x8B" "bb", 100) == V{"aabb"}, "and is not drawn otherwise");
-    Check(wrap::Width(std::string("\xE0\xB8\x97\xE0\xB8\xB5\xE0\xB9\x88")) == 13, "Thai signs over a letter take no room");
+    Check(wrap::Width(std::string("\xE0\xB8\x97\xE0\xB8\xB5\xE0\xB9\x88")) == 14, "Thai signs over a letter take no room");
     for (float w : {30.0f, 80.0f, 200.0f, 448.0f})
         for (const char* s : {"Wild plants, and your crops once they are fully grown.", "\xE9\x87\x8E\xE7\x94\x9F\xE3\x81\xAE\xE6\xA4\x8D\xE7\x89\xA9\xE3\x81\xA8\xE3\x80\x81 E \xE3\x82\x92", "\xE0\xB9\x80\xE0\xB8\x81\xE0\xB9\x87\xE0\xB8\x9A\xE0\xB8\x82\xE0\xB8\xAD\xE0\xB8\x87"}) {
             std::string all, want;

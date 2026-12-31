@@ -142,7 +142,10 @@ struct Status {
     bool chests = false, chestsKnown = false; // chestsKnown: the server can open world chests
     bool smash = false, smashKnown = false;   // likewise breaking barrels, crates and furniture
     bool halls = true, hallsKnown = false;    // of the chests, those in the Hollow Halls too (1.4.0 on)
+    bool sight = false, sightKnown = false;   // of the chests, only those in sight (1.5.2 on)
+    int tell = -1;                            // filters::Tell; -1: a server that knows only one way (before 1.5.2)
     bool finds = false, findsKnown = false;   // quest and unique finds (1.4.0 on)
+    bool taming = true, tamingKnown = false;  // it rests while they tame an animal (1.5.2 on)
     bool salvageKnown = false, salvage = false; // the server can salvage; it is on for this player
     bool backpackKnown = false, backpack = false; // and the other gear in the backpack too
     int salvageRarity = 1, salvageLevel = 10;   // level 0: any
@@ -490,7 +493,14 @@ void KilnControls(int screen)
     }
     flag(15, &Status::smash, "/loot smash ", st.smashKnown);
     flag(16, &Status::halls, "/loot halls ", st.hallsKnown);
+    flag(21, &Status::sight, "/loot sight ", st.sightKnown);
+    int tell = (std::max)(st.tell, 0);
+    if (link.Field(22, tell, 0, filters::kTells - 1) && st.tell >= 0) {
+        st.tell = tell;
+        lines.push_back(std::string("/loot messages ") + filters::kTellNames[tell]);
+    }
     flag(17, &Status::finds, "/loot quest ", st.findsKnown);
+    flag(20, &Status::taming, "/loot taming ", st.tamingKnown);
     // Two switches there, three choices here: "bases off" takes both off, so with Harvest Similar on it has to be "similar".
     bool bases = st.bases, similar = st.similar;
     const bool basesNew = link.Field(7, bases) && own, similarNew = link.Field(19, similar) && st.similarKnown;
@@ -839,10 +849,19 @@ bool ParseAnswer(const char* text, size_t len)
     st.smashKnown = st.smash || s.find("Smashing off") != std::string::npos;
     st.halls = s.find("Hall chests off") == std::string::npos;
     st.hallsKnown = !st.halls || s.find("Hall chests on") != std::string::npos;
+    st.sight = s.find("Only chests in sight on") != std::string::npos;
+    st.sightKnown = st.sight || s.find("Only chests in sight off") != std::string::npos;
+    if (const size_t at = s.find(" Messages at a limit: "); at != std::string::npos) {
+        const size_t word = at + 22;
+        filters::Tell how{};
+        if (filters::ParseTell(std::string_view(s).substr(word, s.find('.', word) - word), how)) st.tell = static_cast<int>(how);
+    }
     st.finds = s.find("Quest finds on") != std::string::npos;
     st.findsKnown = st.finds || s.find("Quest finds off") != std::string::npos;
     st.similar = s.find("Harvest similar on") != std::string::npos;
     st.similarKnown = st.similar || s.find("Harvest similar off") != std::string::npos;
+    st.taming = s.find("Pause while taming off") == std::string::npos;
+    st.tamingKnown = !st.taming || s.find("Pause while taming on") != std::string::npos;
     auto limitAt = [&s](const char* before, int64_t& out) {
         const size_t at = s.find(before);
         if (at == std::string::npos) return false;
@@ -1096,8 +1115,12 @@ void TickPanel()
     view.smashKnown = st.smashKnown;
     view.halls = st.halls;
     view.hallsKnown = st.hallsKnown;
+    view.sight = st.sight;
+    view.sightKnown = st.sightKnown;
     view.finds = st.finds;
     view.findsKnown = st.findsKnown;
+    view.taming = st.taming;
+    view.tamingKnown = st.tamingKnown;
     view.lists = st.lists;
     view.salvageKnown = st.salvageKnown;
     view.salvage = st.salvage;
@@ -1227,6 +1250,15 @@ void TickPanel()
         *field[changes.toggled] = changes.toggledOn;
         g_statusChanged = true;
     }
+    if (changes.mine >= 0) {
+        const bool on = changes.mine > 0, taming = changes.mine != 2;
+        if (on && taming != st.taming) SendChat(std::string("/loot taming ") + (taming ? "on" : "off")); // first: nothing is taken in between
+        if (on != st.mine) SendChat(std::string("/loot ") + (on ? "on" : "off"));
+        std::lock_guard<std::mutex> lock(g_lock);
+        g_status.mine = on;
+        if (on) g_status.taming = taming;
+        g_statusChanged = true;
+    }
     if (changes.salvage >= 0) {
         const bool on = changes.salvage > 0, backpack = changes.salvage == 2;
         if (on && backpack != st.backpack) SendChat(std::string("/loot salvage backpack ") + (backpack ? "on" : "off")); // first: nothing in it is salvaged in between
@@ -1245,18 +1277,21 @@ void TickPanel()
         g_statusChanged = true;
     }
     if (changes.chests >= 0) {
-        const bool open = changes.chests > 0, halls = changes.chests == 2;
-        if (open && halls != st.halls) SendChat(std::string("/loot halls ") + (halls ? "on" : "off")); // first: none of them is opened in between
+        const bool open = changes.chests > 0, halls = changes.chests >= 2, sight = changes.chests == 3;
+        // first what is opened less, then what is opened more: none is opened in between that shouldn't be
+        if (open && sight && !st.sight) SendChat("/loot sight on");
+        if (open && halls != st.halls) SendChat(std::string("/loot halls ") + (halls ? "on" : "off"));
+        if (open && !sight && st.sight) SendChat("/loot sight off");
         if (open != st.chests) SendChat(std::string("/loot chests ") + (open ? "on" : "off"));
         std::lock_guard<std::mutex> lock(g_lock);
         g_status.chests = open;
-        if (open) g_status.halls = halls;
+        if (open) g_status.halls = halls, g_status.sight = sight;
         g_statusChanged = true;
     }
 #ifdef AL_DEV
-    char snap[780];
-    sprintf_s(snap, "{\"open\":true,\"panel\":true,\"known\":%s,\"lists\":%d,\"bosses\":%d,\"bases\":%d,\"similar\":%d,\"radius\":%g,\"mine\":%d,\"items\":%d,\"corpses\":%d,\"harvestables\":%d,\"chests\":%d,\"halls\":%d,\"finds\":%d,\"smash\":%d,\"salvageKnown\":%d,\"salvage\":%d,\"backpack\":%d,\"rarity\":%d,\"level\":%d,\"top\":%d,\"status\":%s}",
-              st.known ? "true" : "false", st.lists, st.bosses, st.bases, st.similarKnown ? st.similar : -1, st.radius, st.mine, st.items, st.corpses, st.harvestables, st.chestsKnown ? st.chests : -1, st.hallsKnown ? st.halls : -1, st.findsKnown ? st.finds : -1, st.smashKnown ? st.smash : -1, st.salvageKnown, st.salvage, st.backpackKnown ? st.backpack : -1, st.salvageRarity, st.salvageLevel, view.topLevel, JsonString(status).c_str());
+    char snap[800];
+    sprintf_s(snap, "{\"open\":true,\"panel\":true,\"known\":%s,\"lists\":%d,\"bosses\":%d,\"bases\":%d,\"similar\":%d,\"radius\":%g,\"mine\":%d,\"items\":%d,\"corpses\":%d,\"harvestables\":%d,\"chests\":%d,\"halls\":%d,\"sight\":%d,\"finds\":%d,\"taming\":%d,\"smash\":%d,\"salvageKnown\":%d,\"salvage\":%d,\"backpack\":%d,\"rarity\":%d,\"level\":%d,\"top\":%d,\"status\":%s}",
+              st.known ? "true" : "false", st.lists, st.bosses, st.bases, st.similarKnown ? st.similar : -1, st.radius, st.mine, st.items, st.corpses, st.harvestables, st.chestsKnown ? st.chests : -1, st.hallsKnown ? st.halls : -1, st.sightKnown ? st.sight : -1, st.findsKnown ? st.finds : -1, st.tamingKnown ? st.taming : -1, st.smashKnown ? st.smash : -1, st.salvageKnown, st.salvage, st.backpackKnown ? st.backpack : -1, st.salvageRarity, st.salvageLevel, view.topLevel, JsonString(status).c_str());
     std::lock_guard<std::mutex> lock(g_lock);
     g_testSnapshot = snap;
 #endif

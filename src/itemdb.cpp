@@ -12,6 +12,7 @@
 #include "layout_table.h"
 #include "log.h"
 #include "scan.h"
+#include "taming_rule.h"
 
 namespace itemdb {
 namespace {
@@ -162,6 +163,17 @@ bool Levelled(uint32_t item)
     bool can = false;
     int level = 0;
     return info && SalvageFacts(info, can, level) && level > 1;
+}
+
+bool TamingBait(uint32_t item)
+{
+    const uint8_t* info = A.taming ? Info(item) : nullptr;
+    if (!info) return false;
+    __try {
+        return taming::IsBait(info[A.itemCategory], static_cast<int>(A.animalFood), info + A.itemPlaced);
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        return false;
+    }
 }
 
 int TopGearLevel()

@@ -1,6 +1,7 @@
 """Packs dist/Greeneyes-Autoloot-<version>.zip, the one download for the normal install, Kiln and servers, from the release
 build (build.bat first), and checks it (tools/kiln/build.ps1 -Check).
-Usage: python tools/package.py <a released Greeneye zip, for its dbgcore.dll>"""
+Usage: python tools/package.py <a released Greeneye zip, for its dbgcore.dll> [a Kiln folder to build the settings page
+against: an older one than the game's, so that it runs there too]"""
 import json, pathlib, shutil, subprocess, sys, zipfile
 root = pathlib.Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(root.parent / 'GreeneyeLoader/tools'))
@@ -21,7 +22,7 @@ with zipfile.ZipFile(target, 'w', zipfile.ZIP_DEFLATED) as z:
     for name, data in files.items(): z.writestr(name, data)
 out = root.parent / f'_release/auto-loot-{version}'
 subprocess.run(['powershell', '-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', str(root.parent / 'tools/kiln/build.ps1'),
-                '-Only', 'auto-loot-controls', '-SkipNative', '-Check', '-Out', str(out)], check=True)
+                '-Only', 'auto-loot-controls', '-SkipNative', '-Check', '-Out', str(out)] + (['-Kiln', sys.argv[2]] if len(sys.argv) > 2 else []), check=True)
 shutil.copy2(out / 'Universal' / target.name, target)
 with zipfile.ZipFile(target) as z:
     names = z.namelist()

@@ -30,15 +30,17 @@ int main() {
     Check(!ByOption({true, false, true, false}), "nor when it can't be told");
 
     // Auto Loot waits (a window is open) or does not loot here (Inside Bases off)
-    Check(WhileWaiting({true, true, true, false}, true, false) == Alone::ByList, "waiting: the option keeps to the list");
-    Check(WhileWaiting({false, true, true, false}, true, false) == Alone::ByList, "the same in every tick, whatever the game's answer was");
-    Check(WhileWaiting({true, true, true, false}, true, true) == Alone::Nothing, "not counted yet: the option waits, or it would go over a limit");
-    Check(WhileWaiting({true, true, true, true}, true, false) == Alone::AsEver, "the key held: as in the game");
-    Check(WhileWaiting({true, true, true, true}, true, true) == Alone::AsEver, "also before the count");
-    Check(WhileWaiting({true, true, true, false}, false, false) == Alone::AsEver, "Loose Loot off: the game's option is the player's own business");
-    Check(WhileWaiting({true, true, true, false}, false, true) == Alone::AsEver, "also before the count");
-    Check(WhileWaiting({true, true, false, false}, true, false) == Alone::AsEver, "the option off: as in the game");
-    Check(WhileWaiting({true, false, false, false}, true, false) == Alone::AsEver, "not readable: as before");
+    Check(WhileWaiting({true, true, true, false}, true, false, false) == Alone::ByList, "waiting: the option keeps to the list");
+    Check(WhileWaiting({false, true, true, false}, true, false, false) == Alone::ByList, "the same in every tick, whatever the game's answer was");
+    Check(WhileWaiting({true, true, true, false}, true, true, false) == Alone::Nothing, "not counted yet: the option waits, or it would go over a limit");
+    Check(WhileWaiting({true, true, true, true}, true, false, false) == Alone::AsEver, "the key held: as in the game");
+    Check(WhileWaiting({true, true, true, true}, true, true, false) == Alone::AsEver, "also before the count");
+    Check(WhileWaiting({true, true, true, false}, false, false, false) == Alone::AsEver, "Loose Loot off: the game's option is the player's own business");
+    Check(WhileWaiting({true, true, true, false}, false, true, false) == Alone::AsEver, "also before the count");
+    Check(WhileWaiting({true, true, false, false}, true, false, false) == Alone::AsEver, "the option off: as in the game");
+    Check(WhileWaiting({true, false, false, false}, true, false, false) == Alone::AsEver, "not readable: as before");
+    Check(WhileWaiting({true, true, true, false}, true, false, true) == Alone::Nothing && WhileWaiting({true, true, true, false}, false, false, true) == Alone::Nothing, "taming an animal: the option takes nothing at all");
+    Check(WhileWaiting({true, true, true, true}, true, false, true) == Alone::AsEver, "but the key does");
     std::printf("collect: %d checks, %d failed\n", g_checks, g_failed);
     return g_failed ? 1 : 0;
 }

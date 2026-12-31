@@ -23,7 +23,7 @@ inline bool OnTop(unsigned c) { return c == 0xe31 || (c >= 0xe34 && c <= 0xe3a) 
 inline float Width(unsigned c)
 {
     if (OnTop(c) || c == 0x200b) return 0;
-    if (Thai(c)) return 13;
+    if (Thai(c)) return 14;
     if (c >= 0x1100) return 25;
     if (c >= 0x80) return 15;
     if (c && strchr(" ilI.,'ft", static_cast<int>(c))) return 8;

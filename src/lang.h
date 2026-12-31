@@ -9,11 +9,13 @@ namespace lang {
 enum class Str : int {
     // the settings page
     Title, RowRadius, RowMine, RowItems, RowCorpses, RowHarvest, RowBosses, RowBases, RowChests, RowBreak, RowFinds,
-    RowSalvage, RowRarity, RowLevel, AnyLevel, On, Off, ChestsOutside, BasesSimilar, SalvageAll, ItemsButton,
+    RowSalvage, RowRarity, RowLevel, AnyLevel, On, Off, ChestsOutside, ChestsSight, BasesSimilar, SalvageAll, TamingToo, ItemsButton,
     Asking, NoAnswer, ServerOff, OldSettings, OldServer,
     // beside the settings: what the one pointed at does
     Close, Current, Default, QuickTip, MarkTip,
     HelpMine, HelpRadius, HelpLoose, HelpCorpses, HelpHarvest, HelpBosses, HelpBases, HelpChests, HelpBreak, HelpFinds, HelpSalvage, HelpRarity, HelpLevel, HelpItems,
+    HelpTaming, // goes on after HelpMine
+    HelpSight,  // goes into HelpChests, after its first line
     // the simple item page
     Simple, OwnLimits, OwnLimitsHelp, EnterWorld, WhatToPick, AllExcept, OnlyThese, ListSkip, ListTake, AddItem, Add, Remove, EmptySkip, EmptyOnly, Advanced,
     // the advanced one
@@ -22,6 +24,7 @@ enum class Str : int {
     UnknownItem, // %u item id
     GearLevel, Categories, AddCategory, GearAny, GearSalvaged, GearLeft, // the lowest level; what happens to gear below it
     Hint,
+    TellRow, TellAlways, TellSession, TellOnce, Never, TellAgain, // the message that an item is at its limit: how often (filters::Tell)
     // the quick on/off key
     QuickOn, QuickOff,
     // the key that marks an item in the backpack
@@ -32,7 +35,7 @@ enum class Str : int {
     ChestUnique, ChestQuest, // a chest left shut for what is in it
     // why an item stays, in the loot window (why.cpp)
     WhySetTo, WhyVisitor, WhyOther, WhySkipped, WhyCategory, WhyNotListed,
-    WhyLimit, WhyGear, WhyRadius, WhyFull, WhyTaken,
+    WhyLimit, WhyGear, WhyRadius, WhyFull, WhyTaken, WhyTaming, // the last one also as a message
     // keen::ItemCategory 0..16, in its order
     Category0, Category1, Category2, Category3, Category4, Category5, Category6, Category7, Category8, Category9,
     Category10, Category11, Category12, Category13, Category14, Category15, Category16,

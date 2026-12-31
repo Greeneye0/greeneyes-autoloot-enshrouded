@@ -85,6 +85,7 @@ std::string TextOf(const Said& s)
     case Reason::Gear: return With(Str::WhyGear, s.a, s.b);
     case Reason::Radius: return With(Str::WhyRadius, filters::Meters(static_cast<int>(s.a)).c_str());
     case Reason::Full: return T(Str::WhyFull);
+    case Reason::Taming: return T(Str::WhyTaming);
     default: return {};
     }
 }

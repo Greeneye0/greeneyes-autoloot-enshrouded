@@ -24,11 +24,12 @@ constexpr bool ByOption(const Asked& a) { return a.known && a.option && !a.key; 
 enum class Alone {
     AsEver,   // nothing of ours
     ByList,   // the option collects, but only what the player's list and limits take
-    Nothing,  // the option waits: what the player owns is not counted yet
+    Nothing,  // the option waits: what the player owns is not counted yet, or they tame an animal
 };
-constexpr Alone WhileWaiting(const Asked& a, bool looseLoot, bool counting)
+constexpr Alone WhileWaiting(const Asked& a, bool looseLoot, bool counting, bool taming)
 {
-    return !looseLoot || !ByOption(a) ? Alone::AsEver : counting ? Alone::Nothing : Alone::ByList;
+    if (!ByOption(a)) return Alone::AsEver; // the key: theirs to take
+    return taming ? Alone::Nothing : !looseLoot ? Alone::AsEver : counting ? Alone::Nothing : Alone::ByList;
 }
 
 } // namespace arealoot::collect

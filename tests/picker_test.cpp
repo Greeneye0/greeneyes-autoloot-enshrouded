@@ -128,6 +128,13 @@ int main()
     int64_t limit = 1000;
     for (size_t i = 0; i < lines.size(); ++i) CHECK(reader.Add(lines[i], got, limit) == (i + 1 == lines.size()));
     CHECK(limit == 2000 && filters::Tokens(got, 0) == filters::Tokens(big, 0));
+    // how often limits are told of: a step at a time, and an older host has no such choice
+    CHECK(reader.tells && got.tell == filters::Tell::Session && SetTell(got, -1, false) == "T0" && SetTell(got, 1, false) == "T2");
+    got.tell = filters::Tell::Always;
+    CHECK(SetTell(got, -1, false).empty() && SetTell(got, -1, true) == "T3" && SetTell(got, 1, false) == "T1");
+    got.tell = filters::Tell::Never;
+    CHECK(SetTell(got, 1, false).empty() && SetTell(got, 1, true) == "T0" && SetTell(got, -1, false) == "T2");
+    CHECK(reader.Add("8 1/1 D1000 L50", got, limit) && !reader.tells && reader.Add("9 1/1 D1000 T2", got, limit) && reader.tells && got.tell == filters::Tell::Once);
     // a lost part: nothing is taken over, and the next whole list is
     Player none;
     for (size_t i = 0; i < lines.size(); ++i)

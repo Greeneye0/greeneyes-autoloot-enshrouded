@@ -90,6 +90,26 @@ int main()
         p.kept.push_back("future = thing");
         Check(Edit(p, "X") && p.items.empty() && p.others == Rule::None && p.kept.size() == 1, "starting over keeps lines of a newer version");
     }
+    { // how often they are told of an item at its limit
+        Player p;
+        Check(p.tell == Tell::Session && Tokens(p, 1000)[1] == "T1" && p.Empty(), "once per session at first, and the window is told that there is a choice");
+        for (int i = 0; i < kTells; ++i) {
+            const std::string token = "T" + std::to_string(i);
+            Check(Edit(p, token) && p.tell == static_cast<Tell>(i) && Tokens(p, 1000)[1] == token && p.Empty() == (p.tell == Tell::Session), "each of them");
+            Store s;
+            s.players[7] = p;
+            Store r;
+            r.Parse(s.Text());
+            Check(r.players[7].tell == p.tell && r.players[7].kept.empty(), "in the file and back");
+            Check((s.Text().find("\nlimit messages = ") != std::string::npos) == (p.tell != Tell::Session), "written unless it is as at first");
+        }
+        for (const char* bad : {"T", "T4", "T-", "Tx", "T1 "}) Check(!Edit(p, bad), bad);
+        Check(p.tell == Tell::Never && Edit(p, "X") && p.tell == Tell::Never && Edit(p, "M") && p.tell == Tell::Never, "not part of the list");
+        Store r;
+        r.Parse("[7]\nlimit messages = session\n[8]\nlimit messages = sometimes\n[9]\nlimit messages = always\n[10]\nlimit = 500\n");
+        Check(r.players[7].tell == Tell::Session && r.players[8].tell == Tell::Session && r.players[8].kept.size() == 1 && r.players[9].tell == Tell::Always, "by hand");
+        Check(r.players[16].tell == Tell::Session && r.players[16].limit == 500, "a file from before there was a choice");
+    }
     { // the list over chat lines, any length
         Player p;
         p.others = Rule::Leave;
@@ -110,7 +130,7 @@ int main()
         }
         Check(bad == 0 && server == 1000 && Tokens(q, 1000) == Tokens(p, 1000), "and arrives as it was");
         const auto none = Lines("[Auto Loot] list 7 ", Tokens(Player{}, 1000), 900);
-        Check(none.size() == 1 && none[0] == "[Auto Loot] list 7 1/1 D1000", "an empty list still says the server's limit");
+        Check(none.size() == 1 && none[0] == "[Auto Loot] list 7 1/1 D1000 T1", "an empty list still says the server's limit");
     }
     { // the file
         Store s;
@@ -148,6 +168,8 @@ int main()
         Check(p.choices.on[kHarvestables] == Rule::Leave && p.choices.on[kChests] == Rule::None, "and nothing else with them");
         Check(!Looting{}.on[kSimilar] && EditAll(p, "WP+ WI-") == 0 && With(p.choices, host).on[kSimilar] && !With(p.choices, host).on[kBases], "in bases only what is like what they harvest");
         Check(Edit(p, "WI+") && With(p.choices, host).on[kSimilar] && With(p.choices, host).on[kBases], "all of it again");
+        Check(Looting{}.on[kTaming] && Edit(p, "WT-") && !With(p.choices, host).on[kTaming], "it rests while they tame an animal, until they say otherwise");
+        Check(!Looting{}.on[kSight] && Edit(p, "WV+") && With(p.choices, host).on[kSight], "every chest around, until they want only those in sight");
         Check(Edit(p, "WX+") && With(p.choices, host).on[kChests] && !With(p.choices, host).on[kHarvestables], "chests on, for this player alone");
         Player q;
         int64_t server = 0;
@@ -161,13 +183,15 @@ int main()
         r.Parse(s.Text());
         Check(r.players[7].choices == p.choices && r.players[8].choices == s.players[8].choices && r.players[7].kept.empty(), "read back from the file, each their own");
         Check(r.Text() == s.Text(), "and written the same again");
-        r.Parse("[7]\nradius = 7.5\nloose loot = off\ninside bases = on\nchests = on\nsmashing = on\nhollow halls chests = off\nharvest similar = on\nquest and unique finds = on\ncorpses = maybe\n[8]\nradius = 90\n[b]\nradius = 50\n[9]\nradius = 0.2\n[a]\nradius = far\n");
+        r.Parse("[7]\nradius = 7.5\nloose loot = off\ninside bases = on\nchests = on\nsmashing = on\nhollow halls chests = off\nharvest similar = on\npause while taming = off\nquest and unique finds = on\nchests in sight only = on\ncorpses = maybe\n[8]\nradius = 90\n[b]\nradius = 50\n[9]\nradius = 0.2\n[a]\nradius = far\n");
         Check(r.players[7].choices.radius == 75 && r.players[7].choices.on[kLoose] == Rule::Leave && r.players[7].choices.on[kBases] == Rule::Take && r.players[7].choices.on[kChests] == Rule::Take, "written by hand");
         Check(r.players[7].choices.on[kHalls] == Rule::Leave && r.players[7].choices.on[kFinds] == Rule::Take, "the halls and the finds too");
         Check(r.players[7].choices.on[kSimilar] == Rule::Take, "and harvesting similar plants");
+        Check(r.players[7].choices.on[kTaming] == Rule::Leave, "and not resting for taming bait");
+        Check(r.players[7].choices.on[kSight] == Rule::Take, "and only the chests in sight");
         Check(r.players[7].kept.size() == 1 && r.players[7].choices.on[kCorpses] == Rule::None, "a wrong word is kept aside");
         Check(r.players[8].choices.radius == 500 && r.players[9].choices.radius == 10 && r.players[10].choices.radius == 0 && r.players[11].choices.radius == 500, "a radius out of reach is brought back into it");
-        Check(Edit(p, "WR.") && EditAll(p, "WL. WC. WH. WI. WX. WD. WQ. WP.") == 0 && p.Empty(), "all of it back to the host's");
+        Check(Edit(p, "WR.") && EditAll(p, "WL. WC. WH. WI. WX. WD. WQ. WP. WT. WV.") == 0 && p.Empty(), "all of it back to the host's");
         Check(Meters(75) == "7.5" && Meters(50) == "5" && Meters(200) == "20", "as text");
     }
     { // salvaging

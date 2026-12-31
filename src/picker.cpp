@@ -87,7 +87,7 @@ bool g_filterDirty = true;
 int g_top = 0;               // the first row on screen
 int g_rows = 10;
 int g_selected = -10;        // the marked row (controller, arrow keys): 0.. a list row, else one of those above the list
-constexpr int kKindRow = -1, kTabsRow = -2, kYoursRow = -3, kGearRow = -4, kModeRow = -5, kNone = -10; // (kKindRow: advanced only)
+constexpr int kKindRow = -1, kTabsRow = -2, kTellRow = -3, kYoursRow = -4, kGearRow = -5, kModeRow = -6, kNone = -10; // (kKindRow: advanced only)
 int g_kindTop = 0;           // the first category on screen
 bool g_kindScrolling = false;
 bool g_wasDown = false, g_scrolling = false;
@@ -527,6 +527,18 @@ void ModeRow(const Pointer& p, float x, float y, bool marked, int nudge, bool to
     if (hit || (marked && (toggle || nudge))) TurnList();
 }
 
+// How often the player is told that an item stays because of its limit. True: the pointer or the mark is on it.
+bool TellRow(const Pointer& p, float x, float y, bool marked, int nudge, bool toggle)
+{
+    static constexpr Str kNames[filters::kTells] = {Str::TellAlways, Str::TellSession, Str::TellOnce, Str::Never};
+    draw::Say(x + 8, y + 9, kHalf - 8, 28, T(Str::TellRow));
+    if (marked) draw::Outline(x + kHalf + kBetween, y, kHalf, kCell);
+    const int hit = Stepper(p, x + kHalf + kBetween, y, kHalf, T(kNames[static_cast<int>(g_rules.tell)]), g_known, 1.0f);
+    if (hit == 2 || (marked && toggle)) Change(picker_model::SetTell(g_rules, 1, true));
+    else if (const int by = hit ? hit : marked ? nudge : 0) Change(picker_model::SetTell(g_rules, by, false));
+    return marked || p.In(x, y, kInner, kCell);
+}
+
 // A limit with - and +, or the number being typed into it. The lowest gear level too.
 void LimitCell(const Pointer& p, float x, float y, float w, Edit kind, uint32_t item, int64_t value, bool own, bool enabled, int nudge,
                bool& clickedField)
@@ -565,6 +577,7 @@ void Move(int by) // the advanced page's mark
     const int count = static_cast<int>(g_shown.size());
     if (g_selected == kNone) g_selected = count ? std::clamp(g_top, 0, count - 1) : kKindRow;
     else g_selected = std::clamp(g_selected + by, kModeRow, std::max(count - 1, kKindRow));
+    if (g_selected == kTellRow && !g_reader.tells) g_selected += by < 0 ? -1 : 1;
     if (g_selected >= 0) {
         if (g_selected < g_top) g_top = g_selected;
         if (g_selected >= g_top + g_rows) g_top = g_selected - g_rows + 1;
@@ -592,6 +605,7 @@ void MoveMark(int by)
         }
         to = kTabsRow; // nothing to mark there
     }
+    if (to == kTellRow && !g_reader.tells) to += by < 0 ? -1 : 1;
     g_mark = std::clamp(to, kModeRow, kTabsRow);
 }
 
@@ -622,7 +636,10 @@ void Scroll(const Pointer& p, float x, float y, int rows, float rowH, int count,
 
 // What both tabs begin with: the rules that hold whatever is listed, above the tabs because both go by them, then the tabs.
 // 0 or 1: over to that tab, else -1.
-constexpr float kRulesTop = 98, kTabTop = kRulesTop + 2 * (kCell + 10) + 10, kUnderTabs = kTabTop + kCell + 18, kLimitW = 210;
+constexpr float kRulesTop = 98, kLimitW = 210;
+float TabTop() { return kRulesTop + (g_reader.tells ? 3 : 2) * (kCell + 10) + 10; } // (an older host has no TellRow)
+float UnderTabs() { return TabTop() + kCell + 18; }
+bool g_onTell = false; // the foot explains that row
 int Header(const Pointer& p, const Input& in, float x0, float y0, float h, int mark, int nudge, bool toggle, bool& clickedField)
 {
     const float x = x0 + kPad, right = x + kHalf + kBetween, y = y0 + kRulesTop, below = y + kCell + 10;
@@ -635,7 +652,8 @@ int Header(const Pointer& p, const Input& in, float x0, float y0, float h, int m
     if (mark == kYoursRow) draw::Outline(right, below, kHalf, kCell);
     draw::Say(right + 8, below + 9, kHalf - kLimitW - 12, 28, T(Str::YourLimit));
     LimitCell(p, right + kHalf - kLimitW, below, kLimitW, kYoursEdit, 0, YourLimit(), g_rules.limit != kUnset, g_known, mark == kYoursRow ? nudge : 0, clickedField);
-    const int tab = Tabs(p, x, y0 + kTabTop, kInner, mark == kTabsRow, nudge, toggle);
+    g_onTell = g_reader.tells && TellRow(p, x, below + kCell + 10, mark == kTellRow, nudge, toggle);
+    const int tab = Tabs(p, x, y0 + TabTop(), kInner, mark == kTabsRow, nudge, toggle);
     return in.view ? g_simple : tab;
 }
 
@@ -647,7 +665,8 @@ void Foot(float x, float y, float w, draw::Align align)
         return draw::Lines(x, y, w, 27, T(waiting ? Str::Asking : Str::OldServer), align, 0.8f);
     }
     draw::Say(x, y, w, 27, T(!g_rules.gearLevel ? Str::GearAny : g_rules.salvage.on ? Str::GearSalvaged : Str::GearLeft), align, 0.7f);
-    draw::Say(x, y + 27, w, 27, T(Str::Hint), align, 0.7f);
+    const bool again = g_onTell && (g_rules.tell == filters::Tell::Session || g_rules.tell == filters::Tell::Once);
+    draw::Say(x, y + 27, w, 27, T(again ? Str::TellAgain : Str::Hint), align, again ? 1.0f : 0.7f);
 }
 
 // Two columns: the player's list, each item with Remove, and what can be added to it, with a search (which finds whole
@@ -664,7 +683,7 @@ void DrawSimple(const float root[4], const Input& in, int nudge, int page, bool 
     bool clickedField = false;
     const int tab = Header(p, in, x0, y0, h, g_mark, nudge, toggle, clickedField);
 
-    const float y = y0 + kUnderTabs, bottom = y0 + h - 124;
+    const float y = y0 + UnderTabs(), bottom = y0 + h - 124;
     const bool skipped = picker_model::ListIsSkipped(g_rules);
     float listY[2] = {}, rowsShown[2] = {};
     for (int column = 0; column < 2; ++column) {
@@ -760,9 +779,9 @@ void DrawSimple(const float root[4], const Input& in, int nudge, int page, bool 
     char head[700];
     snprintf(head, sizeof(head),
              "{\"open\":true,\"items\":true,\"simple\":true,\"known\":%s,\"pending\":%zu,\"skipped\":%s,\"full\":%zu,\"listed\":%zu,\"toAdd\":%zu,"
-             "\"leftX\":%.0f,\"rightX\":%.0f,\"leftY\":%.0f,\"rightY\":%.0f,\"rowH\":%.0f,\"ruleY\":%.0f,\"footY\":%.0f,\"tabY\":%.0f,\"tabX\":%.0f,\"end\":%.1f,\"mark\":%d,\"backX\":%.0f,\"list\":[",
+             "\"leftX\":%.0f,\"rightX\":%.0f,\"leftY\":%.0f,\"rightY\":%.0f,\"rowH\":%.0f,\"ruleY\":%.0f,\"footY\":%.0f,\"tabY\":%.0f,\"tabX\":%.0f,\"end\":%.1f,\"mark\":%d,\"backX\":%.0f,\"tell\":%d,\"list\":[",
              g_known ? "true" : "false", g_pending.size(), skipped ? "true" : "false", g_full.size(), g_columns[0].lines.size(),
-             g_columns[1].lines.size(), x, x + kColumnW + kBetween, listY[0], listY[1], kRowH, y0 + kRulesTop, by, y0 + kTabTop, x + kInner * 0.5f, g_searchEnd, g_mark, backX);
+             g_columns[1].lines.size(), x, x + kColumnW + kBetween, listY[0], listY[1], kRowH, y0 + kRulesTop, by, y0 + TabTop(), x + kInner * 0.5f, g_searchEnd, g_mark, backX, g_reader.tells ? static_cast<int>(g_rules.tell) : -1);
     g_snapshot = head + names(g_columns[0], static_cast<int>(rowsShown[0])) + "],\"add\":[" + names(g_columns[1], static_cast<int>(rowsShown[1])) + "]}";
 #endif
     if (tab == 1) ShowSimple(false);
@@ -1007,7 +1026,7 @@ void Draw(const float root[4], const Input& in, Output& out)
     bool clickedField = false;
     const int tab = Header(p, in, x0, y0, h, g_selected, nudge, toggle, clickedField);
 
-    float y = y0 + kUnderTabs;
+    float y = y0 + UnderTabs();
     const float bottom = y0 + h - 186;
 
     // ---- the categories: a click on one shows its items, Add and Remove put all of it on the list
@@ -1111,11 +1130,11 @@ void Draw(const float root[4], const Input& in, Output& out)
     char head[900];
     snprintf(head, sizeof(head),
              "{\"open\":true,\"items\":true,\"skipped\":%s,\"gear\":%d,\"kindX\":%.0f,\"kindY\":%.0f,\"kindTop\":%d,\"kindRows\":%d,\"modeY\":%.0f,\"settingsY\":%.0f,\"known\":%s,\"total\":%zu,\"pending\":%zu,\"shown\":%d,\"top\":%d,\"category\":%d,"
-             "\"yourLimit\":%lld,\"serverLimit\":%lld,\"listX\":%.0f,\"listY\":%.0f,\"rowH\":%.0f,\"takeX\":%.0f,\"limitX\":%.0f,\"footY\":%.0f,\"tabY\":%.0f,\"tabX\":%.0f,\"end\":%.1f,\"mark\":%d,\"rows\":[",
+             "\"yourLimit\":%lld,\"serverLimit\":%lld,\"listX\":%.0f,\"listY\":%.0f,\"rowH\":%.0f,\"takeX\":%.0f,\"limitX\":%.0f,\"footY\":%.0f,\"tabY\":%.0f,\"tabX\":%.0f,\"end\":%.1f,\"mark\":%d,\"tell\":%d,\"rows\":[",
              picker_model::ListIsSkipped(g_rules) ? "true" : "false", g_rules.gearLevel, x, kindY, g_kindTop, kindRows, y0 + kRulesTop, y0 + kRulesTop + kCell + 10,
              g_known ? "true" : "false", g_items.size(), g_pending.size(), count, g_top, g_category,
              static_cast<long long>(YourLimit()), static_cast<long long>(g_serverLimit), ix, listY, kRowH, ix + kTakeX, ix + kLimitX, y0 + h - 104,
-             y0 + kTabTop, x + kInner * 0.5f, g_searchEnd, g_selected);
+             y0 + TabTop(), x + kInner * 0.5f, g_searchEnd, g_selected, g_reader.tells ? static_cast<int>(g_rules.tell) : -1);
     std::string snap = head;
     for (int i = g_top; i < g_top + g_rows && i < count; ++i) {
         const Entry& e = g_items[g_shown[i]];

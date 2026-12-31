@@ -30,6 +30,7 @@ enum class Reason : uint8_t {
     Radius,    // a: theirs, in tenths of a meter
     Full,      // it was tried, and is still there
     BasesSimilar, // as Bases: only what is harvested by hand there, and its like
+    Taming,    // they tame an animal
     Count
 };
 
@@ -44,6 +45,7 @@ struct Place {
     bool off = false, visitor = false;
     bool corpse = false, chest = false;
     bool halls = false, boss = false, inBase = false;
+    bool taming = false; // it rests while they tame an animal
     left::Find find = left::Find::None;
     float away = 0; // meters
     int tries = 0;  // to take what is in there now
@@ -52,15 +54,16 @@ struct Place {
 // What holds for all that is in there; Reason::None: each item has its own.
 inline Reason OfPlace(const Place& p, const filters::Looting& how)
 {
+    const Reason open = p.taming ? Reason::Taming : Reason::None; // the last thing to say: it is over in a moment
     if (p.off) return Reason::Off;
     if (p.visitor) return Reason::Visitor;
     if (!p.corpse && !p.chest) return Reason::Other;
     if (!how.on[p.corpse ? filters::kCorpses : filters::kChests]) return p.corpse ? Reason::Corpses : Reason::Chests;
     if (p.inBase && !how.on[filters::kBases]) return how.on[filters::kSimilar] ? Reason::BasesSimilar : Reason::Bases;
-    if (p.corpse) return p.boss && !how.on[filters::kBosses] ? Reason::Bosses : Reason::None;
+    if (p.corpse) return p.boss && !how.on[filters::kBosses] ? Reason::Bosses : open;
     if (p.halls && !how.on[filters::kHalls]) return Reason::Halls;
     if (p.find != left::Find::None && !how.on[filters::kFinds]) return p.find == left::Find::Quest ? Reason::Quest : Reason::Unique;
-    return Reason::None;
+    return open;
 }
 
 // The item's own: Reason::Taken exactly when auto loot takes it (lists::Judge::Takes).

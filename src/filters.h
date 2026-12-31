@@ -63,15 +63,16 @@ inline bool Salvages(const Salvage& s, int rarity, int level)
 // What auto loot does, and how far it reaches.
 // kHalls: of the chests, those in the Hollow Halls too. kFinds: what a quest asks for and what is found nowhere else, wherever
 // it stands or lies; off: it is left for the player's own hands. kSimilar: with kBases off, a plant harvested there by hand
-// brings in the others like it, and so does a tame animal (similar_rule.h).
-enum Way { kLoose, kCorpses, kHarvestables, kBosses, kBases, kChests, kBreak, kHalls, kFinds, kSimilar, kWays };
+// brings in the others like it, and so does a tame animal (similar_rule.h). kTaming: it rests while they tame an animal, and
+// leaves thrown bait (taming_rule.h). kSight: of the chests, only those the character could see from where it stands.
+enum Way { kLoose, kCorpses, kHarvestables, kBosses, kBases, kChests, kBreak, kHalls, kFinds, kSimilar, kTaming, kSight, kWays };
 struct WayName { char token; const char* line; }; // in a token, and in the file
-inline constexpr WayName kWayNames[kWays] = {{'L', "loose loot"}, {'C', "corpses"}, {'H', "harvestables"}, {'B', "bosses"}, {'I', "inside bases"}, {'X', "chests"}, {'S', "smashing"}, {'D', "hollow halls chests"}, {'Q', "quest and unique finds"}, {'P', "harvest similar"}};
+inline constexpr WayName kWayNames[kWays] = {{'L', "loose loot"}, {'C', "corpses"}, {'H', "harvestables"}, {'B', "bosses"}, {'I', "inside bases"}, {'X', "chests"}, {'S', "smashing"}, {'D', "hollow halls chests"}, {'Q', "quest and unique finds"}, {'P', "harvest similar"}, {'T', "pause while taming"}, {'V', "chests in sight only"}};
 constexpr int kMinRadius = 10, kMaxRadius = 500; // in tenths of a meter, as everywhere here
 
 struct Looting {
     int radius = 50;
-    bool on[kWays] = {true, true, false, true, true, false, false, true, false, false};
+    bool on[kWays] = {true, true, false, true, true, false, false, true, false, false, true, false};
     float Meters() const { return radius * 0.1f; }
     bool operator==(const Looting&) const = default;
 };
@@ -96,6 +97,21 @@ inline std::string Meters(int radius)
     return std::to_string(radius / 10) + (radius % 10 ? "." + std::to_string(radius % 10) : std::string());
 }
 
+// How often a player is told that an item stays because they have enough of it: each item once in ten minutes, once from
+// entering the world to leaving it, only once, or not at all. The two in the middle start over for an item the player has
+// used up a good part of since (left_rule.h).
+enum class Tell : uint8_t { Always, Session, Once, Never };
+constexpr int kTells = 4;
+constexpr Tell kUsualTell = Tell::Session; // for whoever has not chosen (up to 1.5.1 everybody had Always)
+inline constexpr const char* kTellNames[kTells] = {"always", "session", "once", "never"};
+
+inline bool ParseTell(std::string_view s, Tell& out)
+{
+    for (int i = 0; i < kTells; ++i)
+        if (s == kTellNames[i]) return out = static_cast<Tell>(i), true;
+    return false;
+}
+
 struct Player {
     std::map<uint32_t, ItemRule> items;
     std::map<int, Rule> categories;
@@ -106,9 +122,10 @@ struct Player {
     int gearLevel = 0;             // gear below it is left, or only taken to be salvaged; 0: any
     Salvage salvage;
     Choices choices;
+    Tell tell = kUsualTell;        // about items at their limit
     std::vector<std::string> kept; // lines of their section this version doesn't know: written back as they are
 
-    bool Empty() const { return items.empty() && categories.empty() && otherItems.empty() && otherCategories.empty() && others == Rule::None && limit == kUnset && !gearLevel && salvage == Salvage{} && choices == Choices{} && kept.empty(); }
+    bool Empty() const { return items.empty() && categories.empty() && otherItems.empty() && otherCategories.empty() && others == Rule::None && limit == kUnset && !gearLevel && salvage == Salvage{} && choices == Choices{} && tell == kUsualTell && kept.empty(); }
 };
 
 inline bool Wanted(const Player& p, uint32_t item, int category)
@@ -221,6 +238,9 @@ inline bool Takes(const Player& p, uint32_t item, int category, bool currency, i
 //   WL+ WL- WL.           loose loot on, off, the host's; WC corpses, WH harvestables, WB bosses, WI inside bases, WX chests,
 //                         WS smashing barrels, crates and furniture, WD chests in the Hollow Halls, WQ quest and unique finds,
 //                         WP harvesting what is like a plant harvested by hand in a base, while WI is off
+//                         WT resting while they tame an animal, WV only the chests in sight
+//   T0 .. T3              how often they are told of an item at its limit (Tell). Always in a list: so the window knows that the host
+//                         can do it
 //   D1000                 what the limit is for players who set none (only in a list: the host's to say)
 //   X                     forget everything (the player's list starts over)
 
@@ -280,17 +300,23 @@ inline bool Edit(Player& p, std::string_view t, int64_t* serverLimit = nullptr)
         const Salvage salvage = p.salvage; // none of these is part of the item list
         const Choices choices = p.choices;
         const int gearLevel = p.gearLevel;
+        const Tell tell = p.tell;
         p = Player{};
         p.kept = kept;
         p.salvage = salvage;
         p.choices = choices;
         p.gearLevel = gearLevel;
+        p.tell = tell;
         return true;
     }
     if (kind == 'M') return rest.empty() && (Turn(p), true);
     if (kind == 'G') {
         uint64_t v = 0;
         return detail::Number(rest, Salvage::kMaxLevel, v) && (p.gearLevel = static_cast<int>(v), true);
+    }
+    if (kind == 'T') {
+        uint64_t v = 0;
+        return detail::Number(rest, kTells - 1, v) && (p.tell = static_cast<Tell>(v), true);
     }
     if (kind == 'A') {
         uint64_t id = 0;
@@ -374,6 +400,7 @@ inline std::vector<std::string> Tokens(const Player& p, int64_t serverLimit)
 {
     std::vector<std::string> out;
     out.push_back("D" + std::to_string(serverLimit));
+    out.push_back("T" + std::to_string(static_cast<int>(p.tell)));
     if (p.limit != kUnset) out.push_back("L" + std::to_string(p.limit));
     if (p.others != Rule::None) out.push_back(std::string("O") + detail::SignOf(p.others));
     if (p.gearLevel) out.push_back("G" + std::to_string(p.gearLevel));
@@ -457,6 +484,7 @@ struct Store {
         std::string_view key = Trim(line.substr(0, eq)), value = Trim(line.substr(eq + 1));
         if (key == "others") return ParseRule(value, p.others);
         if (key == "limit") return ParseLimit(value, p.limit);
+        if (key == "limit messages") return ParseTell(value, p.tell);
         if (key == "salvage") {
             if (value != "on" && value != "off") return false;
             return p.salvage.on = value == "on", true;
@@ -538,11 +566,13 @@ struct Store {
             "# this file.\n"
             "#   radius = 7.5               how far it reaches, 1 to 50 meters\n"
             "#   loose loot = on            and corpses, harvestables, bosses (elites too), inside bases, chests, hollow halls chests,\n"
-            "#                              smashing, quest and unique finds, harvest similar (in bases, while inside bases is off):\n"
-            "#                              on or off\n"
+            "#                              chests in sight only, smashing, quest and unique finds, harvest similar (in bases, while\n"
+            "#                              inside bases is off): on or off\n"
             "#   others = leave             take only what is listed\n"
             "#   limit = 500                stop each item at 500 (backpack and all bases' storage together); none: no limit.\n"
             "#                              Runes and other currency have no limit, except one of their own: item <id> = 5000\n"
+            "#   limit messages = once      say that an item is at its limit only once, until a tenth of it is used up; session (as\n"
+            "#                              without this line): once each time they play; always: every 10 minutes; never\n"
             "#   category 9 = leave         a whole category\n"
             "#   other list item 1798662696 = take   the list not in use, kept for when it is (also: other list category 9)\n"
             "#   gear level = 20            leave gear below this level, or take it only to salvage it\n"
@@ -574,6 +604,7 @@ struct Store {
                 if (p.choices.on[i] != Rule::None) out += std::string(kWayNames[i].line) + " = " + (p.choices.on[i] == Rule::Take ? "on" : "off") + "\n";
             if (p.others != Rule::None) out += std::string("others = ") + word(p.others) + "\n";
             if (p.limit != kUnset) out += "limit = " + number(p.limit) + "\n";
+            if (p.tell != kUsualTell) out += std::string("limit messages = ") + kTellNames[static_cast<int>(p.tell)] + "\n";
             if (p.gearLevel) out += "gear level = " + std::to_string(p.gearLevel) + "\n";
             if (!(p.salvage == Salvage{})) {
                 out += std::string("salvage = ") + (p.salvage.on ? "on" : "off") + "\n";

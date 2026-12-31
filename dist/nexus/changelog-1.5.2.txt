@@ -1,0 +1,6 @@
+New: Auto Loot picks up nothing while you tame an animal, from taking taming bait in hand until the animal is tamed or you walk away. Before, it even took the bait from under the animal. To keep looting while you tame, set Auto Loot to While Taming Too. Suggested by hynotes.
+New: World Chests has the choice In Sight. It opens only chests your character can see, none behind a wall or on another floor. Suggested by AM1908 and sneh0nja.
+New: choose how often you are told that an item is at its limit: Every 10 Minutes, Once per Session, Only Once or Never. It is in Items and Limits. It starts as Once per Session; before, it was every 10 minutes. Asked for by ZZIIIPP.
+Kiln: the launcher tells you when a new version is out.
+Fixed: in Thai, one line of the settings text ran past its box.
+On a server, the three new settings need 1.5.2 there.

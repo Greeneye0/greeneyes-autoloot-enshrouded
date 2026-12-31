@@ -229,3 +229,31 @@ for x, art, shot, box, title, text in (
 callout(im, 60, 1545, "Loot says why it stayed", "open a corpse or a chest and look at the item", size=50, width=1110)
 callout(im, 1230, 1545, "Speaks the game's language", "the one you picked in the game's settings", size=50, width=1110)
 finish(im, "00-new-in-1.5.0.jpg")
+
+# 11 the preview card of 1.5.2 --------------------------------------------------------------------
+RAW = OUT.replace("1.5.0", "1.5.2") + "raw/"
+OUT = OUT.replace("1.5.0", "1.5.2")
+im = ImageEnhance.Brightness(raw("world-chests-in-sight").resize((2400, 1690)).filter(ImageFilter.GaussianBlur(38))).enhance(0.38).convert("RGBA")
+heading(im, "GREENEYE'S AUTOLOOT 1.5.2", "New: it rests while you tame, can keep to the chests you see, and says less about limits")
+
+
+def drawn(art, x, y):
+    """One of the pictures of Kiln's page (kiln/previews). Returns where it ends."""
+    top = Image.open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "../kiln/previews", art + ".png")).convert("RGB")
+    top = top.resize((1110, round(top.height * 1110 / top.width)), Image.LANCZOS)
+    im.paste(top, (x, y))
+    ring(im, (x - 4, y - 4, x + 1114, y + 4 + top.height))
+    return y + top.height
+
+
+for x, art, shot, box, title, text in (
+        (60, "taming", "auto-loot-while-taming", (1056, 726, 1654, 915), "Rests while you tame", "or choose Auto Loot: While Taming Too, and it goes on"),
+        (1230, "sight", "world-chests-in-sight", (1056, 370, 1654, 559), "World Chests: In Sight", "no more chests looted through a wall")):
+    y = drawn(art, x, 210) + 36
+    callout(im, x, y, title, text, size=50, width=1110)
+    piece(shot, box, (x, y + 160), 1110)
+drawn("limit-messages", 60, 1226)
+callout(im, 1230, 1226, "Message when a limit is reached", "Every 10 Minutes, Once per Session, Only Once or Never", size=50, width=1110)
+piece("items-and-limits-message", (1290, 408, 2256, 462), (1230, 1392), 1110)
+callout(im, 1230, 1496, "Again once you have used some", "from a tenth below its limit, an item is announced again", size=50, width=1110)
+finish(im, "00-new-in-1.5.2.jpg")

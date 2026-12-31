@@ -56,6 +56,7 @@
 #include "roll_rule.h"
 #include "similar_rule.h"
 #include "stuck_pickups.h"
+#include "taming_rule.h"
 #include "why_rule.h"
 
 namespace arealoot {
@@ -469,14 +470,15 @@ bool TakeWhy(uint64_t account, std::string& line)
     return !line.empty();
 }
 
-void Note(uint64_t account, const left::Left& what)
+void Note(uint64_t account, const left::Left& what, filters::Tell how = filters::Tell::Always)
 {
     const ULONGLONG now = GetTickCount64();
     std::lock_guard<std::mutex> lock(g_leftLock);
-    if (!account || g_left.size() >= 64 || !g_leftTold.Due(account, what, now)) return;
+    if (!account || g_left.size() >= 64 || !g_leftTold.Due(account, what, now, how)) return;
     g_left.push_back({account, what, now});
     g_anyLeft = true;
-    if (what.chest) Log("loot: account %llX is told of chest e%u: %s", account, what.chest, what.find == left::Find::Quest ? "a quest's" : "one of a kind");
+    if (what.find == left::Find::Taming) Log("loot: rests for account %llX: they tame an animal", account);
+    else if (what.chest) Log("loot: account %llX is told of chest e%u: %s", account, what.chest, what.find == left::Find::Quest ? "a quest's" : "one of a kind");
     else if (what.item) Log("loot: item %u stays, %lld of it with a limit of %lld (account %llX)", what.item, what.have, what.limit, account);
     else Log("loot: nothing is taken for account %llX: only what is on their list, and it is empty", account);
 }
@@ -489,7 +491,57 @@ void NoteLeft(const Judge& judge, uint32_t item)
     if (static std::vector<uint32_t> seen; g_near > left::kNear && std::find(seen.begin(), seen.end(), item) == seen.end())
         seen.push_back(item), Log("left: item %u is looked at, %lld of it", item, judge.Have(item));
 #endif
-    if (left::News(*judge.rules, item, kind, kind == filters::kMoney, judge.Have(item), judge.limit, what)) Note(judge.account, what);
+    if (left::News(*judge.rules, item, kind, kind == filters::kMoney, judge.Have(item), judge.limit, what)) Note(judge.account, what, judge.rules->tell);
+}
+
+// What players were told of once and for all ("limit messages = once") outlives the game.
+void LoadTold()
+{
+    FILE* file = _fsopen(greeneye::DataPath("autoloot-told.txt"), "rb", _SH_DENYNO);
+    if (!file) return;
+    std::string text(1 << 20, '\0');
+    text.resize(fread(text.data(), 1, text.size(), file));
+    fclose(file);
+    std::lock_guard<std::mutex> lock(g_leftLock);
+    g_leftTold.Read(text);
+}
+
+void SaveTold()
+{
+    std::string text;
+    {
+        std::lock_guard<std::mutex> lock(g_leftLock);
+        if (!g_leftTold.Changed()) return;
+        text = g_leftTold.Text();
+    }
+    const std::string path = greeneye::DataPath("autoloot-told.txt"), part = path + ".tmp";
+    FILE* file = _fsopen(part.c_str(), "wb", _SH_DENYWR);
+    if (!file) return;
+    const bool ok = fwrite(text.data(), 1, text.size(), file) == text.size();
+    if (fclose(file) || !ok || !MoveFileExA(part.c_str(), path.c_str(), MOVEFILE_REPLACE_EXISTING)) Log("loot: autoloot-told.txt could not be written (error %lu)", GetLastError());
+}
+
+// Once a second for every player: they are here, and has anything they were told of been used up since?
+void LookAtTold(uint64_t* ctx, uint32_t player, uint64_t account, bool counting, filters::Tell how)
+{
+    static ULONGLONG next[1024]; // by player entity; each one's pass has its own
+    const ULONGLONG now = GetTickCount64();
+    if (!player || player >= 1024 || now < next[player]) return;
+    next[player] = now + 1000;
+    {
+        std::lock_guard<std::mutex> lock(g_leftLock);
+        if (!g_leftTold.Here(account, now) || counting) return;
+    }
+    Judge have;
+    have.bag = stock::BagOf(ctx, player, account), have.bases = stock::AllBases();
+    if (!have.bag || !have.bases) return; // not known: nothing was used up for all we know
+    {
+        std::lock_guard<std::mutex> lock(g_leftLock);
+        g_leftTold.Look(account, how, [&](uint32_t item) { return have.Have(item); });
+    }
+    static std::atomic<ULONGLONG> save{0}; // (a file for one item after the other would be too much)
+    ULONGLONG due = save.load();
+    if (now >= due && save.compare_exchange_strong(due, now + 10000)) SaveTold();
 }
 
 const int64_t* PlaceOf(uint64_t* ctx, uint32_t entity) // x, y, z, with 32 bits of fraction; null: nowhere
@@ -1126,11 +1178,23 @@ filters::Piece LoosePiece(uint64_t* ctx, uint32_t entity, uint32_t item)
     return {c[A.pickupLevel], c[A.pickupRarity], salvage::Available() && itemdb::Salvageable(item)};
 }
 
+// Bait thrown for an animal (taming_rule.h), not bait that was dropped.
+bool ThrownBait(uint64_t* ctx, uint32_t entity)
+{
+    constexpr uint32_t kFoodBait = Id("keen::ecs::FoodBait");
+    if (!entity) return false;
+    if (Component(ctx, entity, kFoodBait)) return true;
+    const uint8_t* record = WorldRecord(ctx, entity);
+    const uint16_t type = TypeIndex(ctx, kFoodBait);
+    return record && type != 0xffff && ecs::TemplatePart(record, type);
+}
+
 bool LooseWanted(const Judge& judge, uint64_t* ctx, uint32_t entity, uint32_t item)
 {
 #ifdef AL_DEV
     if (g_collectTest.leave) return entity == g_collectTest.wanted.load();
 #endif
+    if (A.taming && judge.how.on[filters::kTaming] && (!item || itemdb::TamingBait(item)) && ThrownBait(ctx, entity)) return false;
     return judge.Takes(item, LoosePiece(ctx, entity, item));
 }
 
@@ -1702,6 +1766,47 @@ bool WorldChest(uint64_t* ctx, uint32_t entity)
            !Component(ctx, entity, kActor);
 }
 
+// What the game's ray wants to know (its loot system casts one to every loose item; layout_table.cpp reads where the two worlds are).
+struct SightHow {
+    uint8_t realm;
+    void *colliders, *voxels;
+    uint64_t none = 0;
+    uint32_t what = 1u << 0 | 1u << 3; // the world's blocks, and what stands in it for good
+    uint8_t less = 0, unknownStops = 1; // a part of the world that is not loaded: not in sight
+    uint32_t ignored[2];               // the ray goes through these entities
+    uint32_t rest = 0;
+};
+static_assert(sizeof(SightHow) == 0x38 && offsetof(SightHow, colliders) == 0x08 && offsetof(SightHow, what) == 0x20 && offsetof(SightHow, unknownStops) == 0x25 && offsetof(SightHow, ignored) == 0x28);
+
+// What the ray between two places says, going through the two entities: 0 something is in the way, 1 to 3 not known, else clear.
+int SightRay(uint64_t* ctx, const float (&from)[4], const float (&to)[4], uint32_t through, uint32_t also)
+{
+    using SightRayFn = uint8_t* (*)(uint8_t* out, const float* from, const float* to, const SightHow* how);
+    const uint8_t* realms = *reinterpret_cast<const uint8_t* const*>(ctx[0]);
+    if (!realms || !ctx[A.ctxColliders] || !ctx[A.ctxVoxels]) return 1;
+    const SightHow how{.realm = realms[A.realmOf], .colliders = reinterpret_cast<void*>(ctx[A.ctxColliders]), .voxels = reinterpret_cast<void*>(ctx[A.ctxVoxels]), .ignored = {through, also}};
+    alignas(16) uint8_t out[0x200] = {};
+    reinterpret_cast<SightRayFn>(A.sightRay)(out, from, to, &how);
+    return out[0];
+}
+// From a player's eyes to a point above the entity's feet.
+int SightTo(uint64_t* ctx, uint32_t player, uint32_t entity, float above)
+{
+    const int64_t *me = reinterpret_cast<const int64_t*>(ctx[A.ctxPosition]), *at = PlaceOf(ctx, entity);
+    if (!me || !at) return 1;
+    constexpr float kEyes = 1.6f, kUnit = 2.3283064e-10f;
+    return SightRay(ctx, {me[0] * kUnit, me[1] * kUnit + kEyes, me[2] * kUnit, 0}, {at[0] * kUnit, at[1] * kUnit + above, at[2] * kUnit, 0}, entity, player);
+}
+constexpr float kSightAbove[] = {0.7f, 1.1f, 0.3f}; // a chest's middle, its lid, its foot: one of them is enough
+
+// Whether the character could see it from where it stands, whichever way it looks.
+bool InSight(uint64_t* ctx, uint32_t player, uint32_t entity)
+{
+    for (const float above : kSightAbove)
+        if (SightTo(ctx, player, entity, above) > 3) return true;
+    return false;
+}
+
 // Something for the player's own hands, unless they say otherwise: a quest's object, or the only place something is found.
 left::Find FindAt(uint64_t* ctx, uint32_t entity)
 {
@@ -1939,9 +2044,48 @@ void LookAtReach(uint64_t* ctx)
     }
 }
 
+// The ray to a thing from eight places 3 m around it: going through the thing itself, and stopping at it.
+void SeenFromAround(uint64_t* ctx, uint32_t player, uint32_t e, const char* name)
+{
+    const int64_t* at = PlaceOf(ctx, e);
+    if (!at) return;
+    constexpr float kUnit = 2.3283064e-10f;
+    const float x = at[0] * kUnit, y = at[1] * kUnit, z = at[2] * kUnit;
+    char through[40] = "", stop[40] = "", lid[40] = "";
+    for (int i = 0; i < 8; ++i) {
+        const float a = i * 0.785398f, from[4] = {x + 3 * cosf(a), y + 1.6f, z + 3 * sinf(a), 0}, to[4] = {x, y + kSightAbove[0], z, 0}, top[4] = {x, y + kSightAbove[1], z, 0};
+        snprintf(through + strlen(through), 5, " %d", SightRay(ctx, from, to, e, player));
+        snprintf(stop + strlen(stop), 5, " %d", SightRay(ctx, from, to, 0, player));
+        snprintf(lid + strlen(lid), 5, " %d", SightRay(ctx, from, top, e, player));
+    }
+    Log("around: e%u at %.1f %.1f %.1f: through it%s, stopping at it%s, lid%s | %s", e, x, y, z, through, stop, lid, name);
+}
+// The same for everything with a prompt within 40 m, a base's own chests too, and from the player's eyes.
+void LookAround(uint64_t* ctx)
+{
+    auto pos = reinterpret_cast<const int64_t*>(ctx[A.ctxPosition]);
+    if (!pos || !A.sight) return;
+    static uint8_t entries[4096 * 16];
+    QueryList list{entries, 0, 4096, nullptr, 0};
+    if (!WalkOffers(ctx, list, pos[0] * 2.3283064e-10f, pos[1] * 2.3283064e-10f, pos[2] * 2.3283064e-10f, 40)) return;
+    uint32_t player = 0;
+    g_entityIdOf(reinterpret_cast<void*>(ctx[0]), &player);
+    for (uint64_t i = 0; i < std::min<uint64_t>(list.count, 4096); ++i) {
+        uint32_t e = 0;
+        memcpy(&e, entries + i * 16, 4);
+        char name[160] = "?";
+        TemplateName(ctx, e, name, sizeof(name));
+        const int64_t* at = e ? PlaceOf(ctx, e) : nullptr;
+        if (!at || !Component(ctx, e, Id("keen::ecs::Inventory"))) continue;
+        SeenFromAround(ctx, player, e, name);
+        Log("eyes: e%u at %.2f %.2f %.2f: middle %d, lid %d, foot %d", e, at[0] * 2.3283064e-10f, at[1] * 2.3283064e-10f, at[2] * 2.3283064e-10f, SightTo(ctx, player, e, kSightAbove[0]), SightTo(ctx, player, e, kSightAbove[1]), SightTo(ctx, player, e, kSightAbove[2]));
+    }
+}
+
 void LookAtChests(uint64_t* ctx)
 {
     if (!g_lookAtChests.exchange(false)) return;
+    LookAround(ctx);
     CheckSizes(ctx);
     static uint32_t found[8192];
     const int n = WalkChests(ctx, found, 8192);
@@ -1985,6 +2129,10 @@ void LookAtChests(uint64_t* ctx)
         if (distance >= 0 && chest) {
             auto p = reinterpret_cast<const int64_t*>(t);
             Log("chests: %.1f m at %.1f %.1f %.1f: e%u %s", distance, p[0] * 2.3283064e-10f, p[1] * 2.3283064e-10f, p[2] * 2.3283064e-10f, e, line);
+            uint32_t player = 0;
+            g_entityIdOf(reinterpret_cast<void*>(ctx[0]), &player);
+            if (A.sight) SeenFromAround(ctx, player, e, name);
+            if (A.sight && distance < 80) Log("chests: e%u in sight: middle %d, lid %d, foot %d, over it %d", e, SightTo(ctx, player, e, 0.7f), SightTo(ctx, player, e, 1.1f), SightTo(ctx, player, e, 0.3f), SightTo(ctx, player, e, 1.8f));
         }
         if (chest) ++seen[line];
     }
@@ -2084,6 +2232,10 @@ void LootInteractions(uint64_t* ctx, const std::shared_ptr<const Judge>& judged)
         if(!(distanceSquared<=r*r) || !offer || !Offered(offer) || InBaseLeftAlone(ctx,judge,target))continue;
         if(chests && WorldChest(ctx,target)){
             if(!judge.how.on[filters::kHalls] && InHollowHalls(ctx,target))continue;
+            if(judge.how.on[filters::kSight] && A.sight && !U32(offer+A.offerAccepted) && !InSight(ctx,player,target)){ // (whoever opened it by hand saw it)
+                if(LootIsNews(target|0x80000000u,0,false))Log("loot: chest left, not in sight: e%u, %.1f m away",target,sqrtf(distanceSquared));
+                continue;
+            }
             if(const left::Find find=judge.how.on[filters::kFinds]?left::Find::None:FindAt(ctx,target);find!=left::Find::None){
                 LogLoot(ctx,"chest left to the player, quest or unique find:",target,0);
                 NoteChest(ctx,judge,target,offer,find);
@@ -2723,6 +2875,91 @@ bool Paused(uint64_t account)
     return false;
 }
 
+#ifdef AL_DEV
+std::atomic<uint32_t> g_testLeft{0};
+std::atomic<int> g_testTaming{0}; // "/loot salvage test taming <meters>": bait and wild animals that far around, once
+#endif
+
+// Taming bait is in the player's hand (taming_rule.h). The item states' "equipped" says nothing about it: that is for gear.
+bool HoldsBait(uint64_t* ctx, uint32_t player)
+{
+    static std::atomic<bool> faulted{false};
+    if (faulted.load()) return false;
+    __try {
+        const uint8_t* slots = ComponentOf(WorldRecord(ctx, player), TypeIndex(ctx, Id("keen::ecs::SlotSelection")));
+        const taming::Slot at = slots ? taming::InHand(slots[A.barSelected]) : taming::Slot{};
+        const uint32_t row = at.row < 0 ? 0 : U32(slots + A.actionBar + at.row * 4);
+        const uint8_t* stacks = row ? ComponentOf(ecs::RecordIn(reinterpret_cast<void*>(ctx[0]), row), TypeIndex(ctx, Id("keen::ecs::Inventory"))) : nullptr;
+        const uint8_t* stack = stacks ? stacks + at.index * 12 : nullptr; // {item, count, its own data}
+        return stack && U32(stack + 4) && itemdb::TamingBait(U32(stack));
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        faulted = true;
+        Log("taming: reading what a player holds faulted; auto loot goes on whatever they hold in this session");
+        return false;
+    }
+}
+
+// What of a taming is around the player: thrown bait, and wild animals that go for it or were petted before. Both have a prompt.
+bool TamingAround(uint64_t* ctx, float r, taming::Around& around)
+{
+    static std::atomic<bool> faulted{false};
+    if (faulted.load()) return false;
+    __try {
+        const int64_t* me = reinterpret_cast<const int64_t*>(ctx[A.ctxPosition]);
+        if (!me) return false;
+        const float x = me[0] * 2.3283064e-10f, y = me[1] * 2.3283064e-10f, z = me[2] * 2.3283064e-10f;
+        alignas(16) float box[8] = {x - r, y - r, z - r, 0, x + r, y + r, z + r, 0};
+        static thread_local uint8_t entries[4096 * 16];
+        QueryList list{entries, 0, 4096, nullptr, 0};
+        g_spatialQuery(reinterpret_cast<void*>(ctx[0]), &list, reinterpret_cast<void*>(ctx[A.ctxIndex]), box, kInteractionRuntime, 0);
+        for (uint64_t i = 0; i < list.count && i < list.capacity; ++i) {
+            const uint32_t entity = U32(entries + i * 16);
+            float distanceSquared;
+            memcpy(&distanceSquared, entries + i * 16 + 4, 4);
+            if (!entity || !(distanceSquared <= r * r)) continue;
+            const uint8_t* wild = Component(ctx, entity, Id("keen::ecs::DynamicWildlife"));
+#ifdef AL_DEV
+            if (wild && r != taming::kNear && Component(ctx, entity, Id("keen::ecs::IsTame"))) Log("taming test: e%u %.1f m: tame, state %u, progress %u", entity, sqrtf(distanceSquared), wild[A.wildState], wild[A.wildProgress]);
+#endif
+            if (wild ? Component(ctx, entity, Id("keen::ecs::IsTame")) != nullptr : !ThrownBait(ctx, entity)) continue;
+            const uint8_t state = wild ? wild[A.wildState] : 0;
+            taming::Count(around, !wild, wild && (state == A.statePursue || state == A.stateEat), wild ? wild[A.wildProgress] : 0);
+#ifdef AL_DEV
+            if (r != taming::kNear) Log("taming test: e%u %.1f m: %s, state %u, progress %u", entity, sqrtf(distanceSquared), wild ? "animal" : "bait", state, wild ? wild[A.wildProgress] : 0);
+#endif
+        }
+        return true;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        faulted = true;
+        Log("taming: looking for animals faulted; auto loot rests only while bait is in the hand");
+        return false;
+    }
+}
+
+bool RestsForTaming(uint64_t* ctx, uint32_t player, uint64_t account)
+{
+    static taming::Taming players[1024]; // by player entity; each one's pass has its own
+    if (!player || player >= std::size(players)) return false;
+#ifdef AL_DEV
+    if (const int meters = g_testTaming.exchange(0)) {
+        taming::Around all;
+        Log("taming test: within %d m, %s", meters, TamingAround(ctx, static_cast<float>(meters), all) ? "looked" : "not looked");
+        Log("taming test: %d bait, %d animals started, %s", all.bait, all.started, all.eating ? "one goes for it" : "none goes for it");
+    }
+    static bool rested[1024];
+#endif
+    bool tell = false;
+    const bool rests = players[player].Rests(HoldsBait(ctx, player), GetTickCount64(), [&] {
+        taming::Around around;
+        return TamingAround(ctx, taming::kNear, around) ? around : taming::Around{};
+    }, tell);
+#ifdef AL_DEV
+    if (rested[player] != rests) Log("taming test: player %u %s", player, rests ? "rests" : "loots again"), rested[player] = rests;
+#endif
+    if (tell) Note(account, left::kTaming);
+    return rests;
+}
+
 void SetPaused(uint64_t account, bool on)
 {
     if (!account)
@@ -2976,7 +3213,7 @@ std::atomic<bool> g_testWhyBoss{false};
 #endif
 
 // The answer to a player's question about what they have open. Asked again in the next pass while the bases are not counted.
-void AnswerWhy(uint64_t* ctx, uint32_t player, uint64_t account, bool visitor)
+void AnswerWhy(uint64_t* ctx, uint32_t player, uint64_t account, bool visitor, bool taming)
 {
     const ULONGLONG now = GetTickCount64();
     uint32_t entity = 0;
@@ -2998,7 +3235,7 @@ void AnswerWhy(uint64_t* ctx, uint32_t player, uint64_t account, bool visitor)
 #ifdef AL_DEV
     if (entity == g_testWhy.load() && entity < 1024 && judge->bag) { // the player's own backpack, looked at as if it lay in a corpse
         why::Place place;
-        place.off = OptedOut(account), place.visitor = visitor, place.corpse = true, place.boss = g_testWhyBoss.load();
+        place.off = OptedOut(account), place.visitor = visitor, place.taming = taming, place.corpse = true, place.boss = g_testWhyBoss.load();
         std::vector<why::Said> said;
         if (const why::Reason all = why::OfPlace(place, judge->how); all != why::Reason::None) said.push_back({0, all});
         else
@@ -3018,7 +3255,7 @@ void AnswerWhy(uint64_t* ctx, uint32_t player, uint64_t account, bool visitor)
         return;
     }
     why::Place place;
-    place.off = OptedOut(account), place.visitor = visitor;
+    place.off = OptedOut(account), place.visitor = visitor, place.taming = taming;
     place.corpse = Component(ctx, entity, Id("keen::ecs::DestroyOnLoot")) != nullptr;
     place.chest = !place.corpse && WorldChest(ctx, entity);
     // what this game version or a fault keeps from working is in the log, not a choice of the player's
@@ -3060,12 +3297,12 @@ void AnswerWhy(uint64_t* ctx, uint32_t player, uint64_t account, bool visitor)
     SayWhy(account, line);
 }
 
-void AnswerWhyGuarded(uint64_t* ctx, uint32_t player, uint64_t account, bool visitor)
+void AnswerWhyGuarded(uint64_t* ctx, uint32_t player, uint64_t account, bool visitor, bool taming)
 {
     static std::atomic<bool> faulted{false};
     if (faulted.load()) return;
     __try {
-        AnswerWhy(ctx, player, account, visitor);
+        AnswerWhy(ctx, player, account, visitor, taming);
     } __except (EXCEPTION_EXECUTE_HANDLER) {
         faulted = true;
         Log("why: looking at what a player has open faulted; no reasons are given in this session");
@@ -3300,14 +3537,16 @@ void SystemBody(uint64_t* ctx, char collecting)
     collecting = asked.collecting;
 #endif
     const bool counting = hosted && stock::Counting(reinterpret_cast<const void*>(ctx[0]));
-    const bool busy = Paused(account) || counting;
-    if (hosted && account && g_anyWhyAsked.load() && !counting && ServerWorld(ctx)) AnswerWhyGuarded(ctx, player, account, A.permissions && !(may & A.playerMayEdit));
+    const bool taming = hosted && account && !off && A.taming && how.on[filters::kTaming] && ServerWorld(ctx) && RestsForTaming(ctx, player, account);
+    const bool busy = Paused(account) || counting || taming;
+    if (hosted && account && ServerWorld(ctx)) LookAtTold(ctx, player, account, counting, rules->tell);
+    if (hosted && account && g_anyWhyAsked.load() && !counting && ServerWorld(ctx)) AnswerWhyGuarded(ctx, player, account, A.permissions && !(may & A.playerMayEdit), taming);
     const bool wants = !off && !busy && (how.on[filters::kBases] || !InBase(ctx));
     if (hosted) salvage::Tick(ctx, player, account, off ? salvage::Turn::Never : busy ? salvage::Turn::Wait : salvage::Turn::Now, *rules);
     if (hosted && account && !off && !how.on[filters::kBases] && how.on[filters::kSimilar] && A.act && !g_extrasFaulted) HarvestSimilarGuarded(ctx, player, account, busy);
     if (!wants || !(how.on[filters::kLoose] || how.on[filters::kCorpses] || how.on[filters::kHarvestables] || how.on[filters::kChests] || how.on[filters::kBreak])) {
         // The game's own auto-collect goes on without Auto Loot; the player's list and limits hold for it all the same.
-        const auto alone = off ? collect::Alone::AsEver : collect::WhileWaiting(asked, how.on[filters::kLoose], counting);
+        const auto alone = off ? collect::Alone::AsEver : collect::WhileWaiting(asked, how.on[filters::kLoose], counting, taming);
         if (alone == collect::Alone::ByList) {
             const auto judge = lists::JudgeFor(ctx, account, player);
             Pass pass{ctx, judge.get(), false, true};
@@ -3320,13 +3559,14 @@ void SystemBody(uint64_t* ctx, char collecting)
         } else {
             RunGame(ctx, alone == collect::Alone::Nothing ? 0 : collecting, 0);
 #ifdef AL_DEV
-            if (g_collectTest.any) g_collectTest.Say(hosted, asked, off ? "off: as in the game" : counting ? "counting: the option waits" : "waiting: as in the game", 0, 0);
+            if (g_collectTest.any) g_collectTest.Say(hosted, asked, off ? "off: as in the game" : counting ? "counting: the option waits" : taming ? "taming: the option waits" : "waiting: as in the game", 0, 0);
 #endif
         }
         return;
     }
     const auto judge = lists::JudgeFor(ctx, account, player);
 #ifdef AL_DEV
+    if (const uint32_t item = judge ? g_testLeft.exchange(0) : 0) NoteLeft(*judge, item);
     if (hosted) LookAtThings(ctx, *judge), Steady(ctx);
 #endif
     if (judge->how.on[filters::kLoose]) {
@@ -3530,7 +3770,7 @@ struct Settings {
     filters::Looting usual;
 };
 Settings g_settings;
-constexpr const char* kIniKeys[filters::kWays] = {"items", "corpses", "harvestables", "bosses", "bases", "chests", "smashing", "hallchests", "questfinds", "harvestsimilar"}; // as filters::Way
+constexpr const char* kIniKeys[filters::kWays] = {"items", "corpses", "harvestables", "bosses", "bases", "chests", "smashing", "hallchests", "questfinds", "harvestsimilar", "pausewhiletaming", "chestsinsight"}; // as filters::Way
 char g_iniPath[MAX_PATH];
 
 // autoloot.ini in the data folder: next to the exe standalone, greeneye\auto-loot\ under the
@@ -3637,11 +3877,14 @@ std::string Describe(uint64_t sender)
               filters::Meters(how.radius).c_str(), on(filters::kLoose), on(filters::kCorpses),
               how.on[filters::kLoose] && !g_settings.instant ? " (pulled in)" : "");
     std::string s = std::string(buf) + " Harvestables " + on(filters::kHarvestables) + ". Inside bases " + on(filters::kBases) + ". Bosses " +
-                    on(filters::kBosses) + (A.chests ? std::string(". Chests ") + on(filters::kChests) + ". Hall chests " + on(filters::kHalls) : std::string()) + ". Quest finds " + on(filters::kFinds) +
+                    on(filters::kBosses) + (A.chests ? std::string(". Chests ") + on(filters::kChests) + ". Hall chests " + on(filters::kHalls) : std::string()) +
+                    (A.sight ? std::string(". Only chests in sight ") + on(filters::kSight) : std::string()) + ". Quest finds " + on(filters::kFinds) +
                     (A.act ? std::string(". Harvest similar ") + on(filters::kSimilar) : std::string()) +
-                    (A.breaking ? std::string(". Smashing ") + on(filters::kBreak) : std::string()) + ". Limit " + limit(filters::kDefaultLimit) + ".";
+                    (A.breaking ? std::string(". Smashing ") + on(filters::kBreak) : std::string()) +
+                    (A.taming ? std::string(". Pause while taming ") + on(filters::kTaming) : std::string()) + ". Limit " + limit(filters::kDefaultLimit) + ".";
     s += OptedOut(sender) ? " Yours: off." : " Yours: on.";
     if (own->limit != filters::kUnset) s += " Your limit: " + limit(own->limit) + ".";
+    s += std::string(" Messages at a limit: ") + filters::kTellNames[static_cast<int>(own->tell)] + ".";
     if (salvage::Available()) {
         const filters::Salvage mine = own->salvage;
         s += std::string(" Salvage: ") + (mine.on ? "on" : "off") + ", up to " + filters::kRarityNames[mine.rarity] + ", " +
@@ -3689,7 +3932,7 @@ std::string Command(const char* args, uint64_t sender)
         return Describe(sender);
     if (!_stricmp(a, "help"))
         return "[Auto Loot] Your own settings: /loot on|off, /loot <1-50> (radius), /loot items on|off, /loot corpses on|off, /loot harvestables on|off, "
-               "/loot chests on|off, /loot halls on|off (their chests), /loot quest on|off (quest and unique finds), /loot smash on|off, /loot bosses on|off, /loot bases on|off|similar (similar: harvest a crop by hand, and all of its kind around you are harvested), /loot limit <number>|none, /loot salvage on|off, /loot salvage <rarity> <level>, /loot salvage backpack on|off (all gear in it, not just looted), /loot gear <level>|any. "
+               "/loot chests on|off, /loot halls on|off (their chests), /loot sight on|off (on: only chests you could see from where you stand), /loot quest on|off (quest and unique finds), /loot smash on|off, /loot bosses on|off, /loot bases on|off|similar (similar: harvest a crop by hand, and all of its kind around you are harvested), /loot limit <number>|none, /loot messages always|session|once|never (when an item is at its limit), /loot salvage on|off, /loot salvage <rarity> <level>, /loot salvage backpack on|off (all gear in it, not just looted), /loot gear <level>|any, /loot taming on|off (on: it rests while you tame an animal, from the bait in your hand on, and leaves bait you threw). "
                "Your item list: Shift+L.";
     if (!sender)
         return "[Auto Loot] could not tell who you are; try again in a moment.";
@@ -3735,6 +3978,14 @@ std::string Command(const char* args, uint64_t sender)
             if (!_stricmp(c, "unrolled")) {
                 g_testUnrolled = strstr(args, " on") != nullptr;
                 return g_testUnrolled ? "[Auto Loot] corpses as before the fix" : "[Auto Loot] corpses as they should be";
+            }
+            if (!_stricmp(c, "taming")) {
+                g_testTaming = std::clamp(atoi(strstr(args, c) + strlen(c)), 0, 200);
+                return "[Auto Loot] test: taming";
+            }
+            if (!_stricmp(c, "left")) { // "/loot salvage test left <item>": as if one of it lay at the player's feet
+                g_testLeft = static_cast<uint32_t>(strtoul(strstr(args, c) + strlen(c), nullptr, 10));
+                return "[Auto Loot] test: left";
             }
             if (!_stricmp(c, "far")) {
                 const int r = atoi(strstr(args, c) + strlen(c));
@@ -3824,6 +4075,15 @@ std::string Command(const char* args, uint64_t sender)
         lists::Set(sender, "L" + std::to_string(n));
         return Describe(sender);
     }
+    if (is({"messages", "message", "tell"})) {
+        filters::Tell how{};
+        for (char& ch : b) ch = static_cast<char>(tolower(static_cast<unsigned char>(ch)));
+        if (!filters::ParseTell(b, how))
+            return "[Auto Loot] /loot messages always|session|once|never: how often you are told that an item is at its limit: every 10 minutes, once each time you play, only once, or never.";
+        lists::Set(sender, "T" + std::to_string(static_cast<int>(how)));
+        return Describe(sender);
+    }
+    if (is({"sight", "insight"}) && !A.sight) return "[Auto Loot] telling which chests are in sight is not available in this game version.";
     if (is({"bases", "base", "home"}) && !_stricmp(b, "similar")) { // the choice in between
         if (!A.act) return "[Auto Loot] harvesting is not available in this game version.";
         lists::Set(sender, "WP+ WI-");
@@ -3844,6 +4104,8 @@ std::string Command(const char* args, uint64_t sender)
     else if (is({"halls", "hall", "hallchests", "hollowhalls"})) way = filters::kHalls;
     else if (is({"quest", "quests", "finds", "questfinds", "unique"})) way = filters::kFinds;
     else if (is({"similar"})) way = filters::kSimilar;
+    else if (is({"sight", "insight"})) way = filters::kSight;
+    else if (is({"taming", "tame", "bait"})) way = filters::kTaming;
     if (way < 0)
         return "[Auto Loot] unknown command. /loot help";
     const bool now = filters::With(lists::Of(sender)->choices, lists::Usual()).on[way];
@@ -3868,6 +4130,7 @@ bool Start()
     itemdb::Init();
     salvage::Init();
     lists::Load();
+    LoadTold();
     LoadSettings();
     ApplySettings();
     SaveSettings(); // writes the file with all keys on first start

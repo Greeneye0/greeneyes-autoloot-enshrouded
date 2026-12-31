@@ -81,8 +81,10 @@ int main()
         p.boss = p.inBase = p.halls = true;
         p.find = left::Find::Quest;
         Check(OfPlace(p, how) == Reason::None, "all on: neither boss nor base matter, and what is a chest's doesn't");
+        p.taming = true;
+        Check(OfPlace(p, how) == Reason::Taming, "taming an animal");
         how.on[filters::kBosses] = false;
-        Check(OfPlace(p, how) == Reason::Bosses, "a boss");
+        Check(OfPlace(p, how) == Reason::Bosses, "a boss: what lasts comes before the bait in hand");
         how.on[filters::kBases] = false;
         Check(OfPlace(p, how) == Reason::Bases, "in a base");
         how.on[filters::kSimilar] = true;
@@ -111,6 +113,8 @@ int main()
         Check(OfPlace(p, how) == Reason::Quest, "a quest's");
         how.on[filters::kFinds] = true;
         Check(OfPlace(p, how) == Reason::None, "quest finds are on; a boss is none of a chest's");
+        p.taming = true;
+        Check(OfPlace(p, how) == Reason::Taming, "a chest, while taming an animal");
     }
     {
         Looting how; // 5 m

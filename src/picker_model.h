@@ -100,6 +100,12 @@ inline std::string SetLimit(const Player& p, int64_t limit, int64_t serverLimit)
     if (limit == p.limit) return {};
     return "L" + (limit == filters::kUnset ? std::string(".") : std::to_string(limit));
 }
+// One step along filters::Tell; around: after the last one the first.
+inline std::string SetTell(const Player& p, int by, bool around)
+{
+    const int now = static_cast<int>(p.tell), to = around ? (now + by + filters::kTells) % filters::kTells : std::clamp(now + by, 0, filters::kTells - 1);
+    return to == now ? std::string() : "T" + std::to_string(to);
+}
 inline std::string ResetItem(const Player& p, uint32_t item)
 {
     return p.items.count(item) ? "I" + std::to_string(item) + ".=." : std::string();
@@ -190,6 +196,7 @@ struct Parts {
 // The list ("<serial>", then its parts). True once it is complete: player and server limit set.
 struct Reader {
     Parts all;
+    bool tells = true; // the host can be told how often it says that an item is at its limit (from 1.5.2 on)
     bool Add(std::string_view body, Player& player, int64_t& serverLimit)
     {
         const size_t space = body.find(' ');
@@ -199,6 +206,7 @@ struct Reader {
         filters::EditAll(fresh, all.tokens, &limit);
         player = fresh;
         serverLimit = limit;
+        tells = all.tokens.find(" T") != std::string::npos;
         return true;
     }
 };
